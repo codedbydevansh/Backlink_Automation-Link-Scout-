@@ -547,6 +547,65 @@ def dashboard(
 
 
 @app.command()
+def scheduler(
+    ctx: typer.Context,
+    once: Annotated[
+        bool, typer.Option("--once", help="Run the daily job now and exit (for host cron).")
+    ] = False,
+) -> None:
+    """Daily job at schedule.run_at (UTC): purge old contacts, discover, queue a crawl run."""
+    from prospector import scheduler as sched
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        cfg = app_ctx.config
+        settings = app_ctx.settings
+    except ConfigError as exc:
+        _fail(exc)
+    webhook = settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
+
+    def job() -> sched.DailyReport:
+        report = sched.run_steps(sched.daily_steps(app_ctx))
+        sched.notify(report, webhook)
+        for line in report.message().splitlines():
+            typer.echo(line)
+        return report
+
+    if once:
+        report = job()
+        raise typer.Exit(0 if report.ok else 1)
+    typer.echo(f"Scheduler started: daily at {cfg.schedule.run_at} UTC (Ctrl+C to stop).")
+    with _child_env(app_ctx):
+        sched.run_forever(job, cfg.schedule.run_at)
+
+
+@app.command("purge-old-contacts")
+def purge_old_contacts(
+    ctx: typer.Context,
+    months: Annotated[
+        int, typer.Option("--months", min=1, help="Delete contacts not seen for N months.")
+    ] = 12,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only count; delete nothing.")] = False,
+) -> None:
+    """Data retention: delete contact details not (re)found in the last N months."""
+    from prospector.storage.db import session_scope
+    from prospector.storage.repositories import Repos, months_ago
+
+    cutoff = months_ago(months)
+    app_ctx = _app_ctx(ctx)
+    try:
+        with session_scope(_session_factory(app_ctx)) as s:
+            contacts = Repos(s).contacts
+            n = contacts.count_older_than(cutoff) if dry_run else contacts.purge_older_than(cutoff)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    verb = "Would delete" if dry_run else "Deleted"
+    typer.echo(f"{verb} {n} contact(s) last found before {cutoff:%Y-%m-%d} ({months} months).")
+
+
+@app.command()
 def metrics(
     ctx: typer.Context,
     port: Annotated[int, typer.Option("--port", help="Port for /metrics.")] = 9100,

@@ -160,6 +160,22 @@ class AlertsConfig(_Strict):
     min_items: int = Field(10, ge=1, description="Finished sites before the rate is judged")
 
 
+class ScheduleConfig(_Strict):
+    """The docker-compose scheduler service (`prospector scheduler`)."""
+
+    run_at: str = Field("02:00", description="Daily start time, HH:MM UTC")
+    discover: bool = Field(True, description="Run discovery before the crawl")
+    purge_contacts_months: int | None = Field(12, ge=1, description="null = keep forever")
+
+    @field_validator("run_at")
+    @classmethod
+    def _hhmm(cls, value: str) -> str:
+        from prospector.scheduler import parse_hhmm
+
+        parse_hhmm(value)
+        return value
+
+
 class QueueConfig(_Strict):
     """Worker queue tuning. Retry count is ``crawl.max_retries``."""
 
@@ -193,6 +209,7 @@ class AppConfig(_Strict):
     classifier: ClassifierConfig = ClassifierConfig()
     extraction: ExtractionConfig = ExtractionConfig()
     alerts: AlertsConfig = AlertsConfig()
+    schedule: ScheduleConfig = ScheduleConfig()
     queue: QueueConfig = QueueConfig()
     blocklist: list[str] = Field(default_factory=list)
     seed_csv: Path | None = None

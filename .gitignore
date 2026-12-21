@@ -14,3 +14,6 @@ backups/
 dist/
 build/
 *.egg-info/
+
+# docker compose outputs
+exports/

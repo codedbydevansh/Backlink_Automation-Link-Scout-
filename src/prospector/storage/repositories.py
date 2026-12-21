@@ -7,6 +7,7 @@ which lets a whole site be written atomically.
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -82,6 +83,18 @@ def _validate_columns(model: type[Base], fields: dict[str, Any]) -> None:
 
 def _enum_value(enum, value: Any) -> str:
     return enum(value).value  # raises ValueError for unknown values
+
+
+def months_ago(months: int, now: datetime | None = None) -> datetime:
+    """Same day/time ``months`` calendar months earlier (clamped to the month's last day)."""
+    if months < 0:
+        raise ValueError("months must be >= 0")
+    now = now or utcnow()
+    total = now.year * 12 + (now.month - 1) - months
+    year, month = divmod(total, 12)
+    month += 1
+    last_day = calendar.monthrange(year, month)[1]
+    return now.replace(year=year, month=month, day=min(now.day, last_day))
 
 
 def month_start(now: datetime | None = None) -> datetime:
@@ -271,6 +284,14 @@ class ContactRepo:
             "found_at": found_at or utcnow(),
         }
         return upsert(self.s, Contact, values, ["website_id", "type", "value"])
+
+    def count_older_than(self, cutoff: datetime) -> int:
+        stmt = select(func.count()).select_from(Contact).where(Contact.found_at < cutoff)
+        return self.s.execute(stmt).scalar_one()
+
+    def purge_older_than(self, cutoff: datetime) -> int:
+        """Delete contacts not (re)found since ``cutoff``: data retention."""
+        return self.s.execute(delete(Contact).where(Contact.found_at < cutoff)).rowcount or 0
 
     def for_site(self, website_id: int) -> list[Contact]:
         stmt = select(Contact).where(Contact.website_id == website_id).order_by(Contact.id)

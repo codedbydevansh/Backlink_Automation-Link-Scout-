@@ -1,27 +1,115 @@
+# Backlink prospector: full stack.
+#   docker compose up -d --build              postgres, redis, migrations, workers, scheduler,
+#                                             metrics (app) and daily backups
+#   docker compose run --rm app discover --niche "digital marketing"
+#   docker compose run --rm app export --label dofollow --out /exports/leads.csv
+#   docker compose run --rm app review
+# Local development only needs:  docker compose up -d postgres redis
+#
+# The project folder is mounted read-only at /workspace (config.yaml, seeds.csv);
+# exports go to ./exports, backups to ./backups. Secrets come from .env.
+
+x-app: &app
+  build:
+    context: .
+    target: ${PROSPECTOR_TARGET:-app}  # "playwright" for JS-rendered sites
+  image: backlink-prospector:${PROSPECTOR_TARGET:-app}
+  env_file:
+    - path: .env
+      required: false  # without it, only the defaults below apply
+  environment:
+    DATABASE_URL: postgresql+psycopg://prospector:${POSTGRES_PASSWORD:-prospector}@postgres:5432/prospector
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    - .:/workspace:ro
+    - ./exports:/exports
+  extra_hosts:
+    - "host.docker.internal:host-gateway"  # OLLAMA_URL=http://host.docker.internal:11434
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: prospector
-      POSTGRES_PASSWORD: prospector
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prospector}
       POSTGRES_DB: prospector
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U prospector"]
       interval: 5s
       retries: 10
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]  # queued jobs survive a restart
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 10
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["init-db"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    <<: *app
+    command: ["metrics", "--addr", "0.0.0.0", "--port", "9100"]
+    ports:
+      - "127.0.0.1:9100:9100"  # Prometheus scrape target
+    depends_on: &ready
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    deploy:
+      replicas: ${WORKERS:-4}
+    stop_grace_period: 60s  # let a worker finish its current site
+    depends_on: *ready
+
+  scheduler:
+    <<: *app
+    command: ["scheduler"]
+    depends_on: *ready
+
+  backup:
+    image: postgres:16-alpine
+    entrypoint: ["sh", "/scripts/backup-cron.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: prospector
+      PGPASSWORD: ${POSTGRES_PASSWORD:-prospector}
+      PGDATABASE: prospector
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-30 3 * * *}
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   pgdata:
+  redisdata:

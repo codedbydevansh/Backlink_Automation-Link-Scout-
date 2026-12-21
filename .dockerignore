@@ -1,0 +1,19 @@
+# keep secrets, local state and caches out of the build context
+.env
+.env.*
+!.env.example
+.git
+.github
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+*.db
+*.sqlite
+leads*.csv
+exports/
+backups/
+service_account*.json
+config.yaml
+seeds.csv
+tests/
