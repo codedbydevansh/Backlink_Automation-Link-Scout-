@@ -1,0 +1,17 @@
+{
+  "search_metadata": {"id": "fixture-1", "status": "Success"},
+  "search_parameters": {"engine": "google", "q": "\"write for us\" digital marketing"},
+  "organic_results": [
+    {"position": 1, "title": "Write For Us - Digital Marketing Blog", "link": "https://www.growthblog.com/write-for-us/", "snippet": "We accept guest posts about SEO, PPC and content marketing."},
+    {"position": 2, "title": "Guest Post Guidelines | MarketerHub", "link": "https://blog.marketerhub.io/guest-post-guidelines", "snippet": "Become a contributor."},
+    {"position": 3, "title": "Contribute | SEO Weekly", "link": "https://seoweekly.co.in/contribute?utm_source=google", "snippet": "Submit an article."},
+    {"position": 4, "title": "Write for us on Medium", "link": "https://medium.com/@someone/write-for-us-123", "snippet": "Blocklisted platform."},
+    {"position": 5, "title": "Facebook group", "link": "https://www.facebook.com/groups/guestposting", "snippet": "Blocklisted social."},
+    {"position": 6, "title": "Growth blog again", "link": "https://growthblog.com/blog/guest-authors", "snippet": "Duplicate domain."},
+    {"position": 7, "title": "Agency write for us", "link": "https://agency-one.com/write-for-us", "snippet": ""},
+    {"position": 8, "title": "Marketing Land contribute", "link": "https://marketingland.net/contribute", "snippet": ""},
+    {"position": 9, "title": "Content Lab", "link": "https://contentlab.org/guest-posting", "snippet": ""},
+    {"position": 10, "title": "Bücher Marketing", "link": "https://www.bücher-marketing.de/gastbeitrag", "snippet": "IDN domain."}
+  ],
+  "serpapi_pagination": {"current": 1, "next": "https://serpapi.com/search.json?start=10", "other_pages": {"2": "https://serpapi.com/search.json?start=10"}}
+}

@@ -1,0 +1,9 @@
+{
+  "search_metadata": {"id": "fixture-2", "status": "Success"},
+  "organic_results": [
+    {"position": 11, "title": "Tech Writers Wanted", "link": "https://techwriters.dev/write-for-us", "snippet": ""},
+    {"position": 12, "title": "Startup Notes - contribute", "link": "http://startupnotes.in/contribute/", "snippet": ""},
+    {"position": 13, "title": "No link here"}
+  ],
+  "serpapi_pagination": {"current": 2}
+}

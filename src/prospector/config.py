@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     alert_webhook_url: SecretStr | None = None
     ollama_url: str | None = None
     user_agent_contact_email: str | None = None
+    google_service_account_file: str | None = None
 
     @field_validator("*", mode="before")
     @classmethod

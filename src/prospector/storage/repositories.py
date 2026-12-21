@@ -308,16 +308,27 @@ class SearchQueryRepo:
         self.s.flush()
         return row
 
+    def find_this_cycle(
+        self, query: str, provider: str, page: int, now: datetime | None = None
+    ) -> SearchQuery | None:
+        """Most recent run of this exact request in the current cycle, if any."""
+        stmt = (
+            select(SearchQuery)
+            .where(
+                SearchQuery.query == query,
+                SearchQuery.provider == provider,
+                SearchQuery.page == page,
+                SearchQuery.run_at >= month_start(now),
+            )
+            .order_by(SearchQuery.run_at.desc())
+            .limit(1)
+        )
+        return self.s.execute(stmt).scalar_one_or_none()
+
     def already_run_this_cycle(
         self, query: str, provider: str, page: int, now: datetime | None = None
     ) -> bool:
-        stmt = select(SearchQuery.id).where(
-            SearchQuery.query == query,
-            SearchQuery.provider == provider,
-            SearchQuery.page == page,
-            SearchQuery.run_at >= month_start(now),
-        )
-        return self.s.execute(stmt.limit(1)).first() is not None
+        return self.find_this_cycle(query, provider, page, now) is not None
 
     def count_this_cycle(self, provider: str | None = None, now: datetime | None = None) -> int:
         stmt = select(func.count(SearchQuery.id)).where(SearchQuery.run_at >= month_start(now))
