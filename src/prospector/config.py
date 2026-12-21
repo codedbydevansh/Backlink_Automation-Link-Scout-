@@ -1,0 +1,254 @@
+"""Settings: secrets from ``.env`` / environment, behaviour from ``config.yaml``.
+
+Both are validated on load. Invalid values raise :class:`ConfigError` with a message that
+names every offending field, so the process fails fast instead of half-way through a run.
+"""
+
+from __future__ import annotations
+
+import os
+from functools import cached_property
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from prospector.domain_utils import InvalidDomainError, normalise_domain
+
+DEFAULT_CONFIG_PATH = Path("config.yaml")
+CONFIG_PATH_ENV = "PROSPECTOR_CONFIG"
+
+
+class ConfigError(RuntimeError):
+    """Configuration is missing or invalid."""
+
+
+def _format_validation_error(source: str, exc: ValidationError) -> str:
+    lines = [f"Invalid {source}:"]
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err["loc"]) or "(root)"
+        msg = err["msg"].removeprefix("Value error, ")
+        lines.append(f"  - {loc}: {msg}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- .env
+
+
+class Settings(BaseSettings):
+    """Secrets and connection strings. Read from the environment and ``.env``."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str
+    redis_url: str = "redis://localhost:6379/0"
+    serpapi_key: SecretStr | None = None
+    sentry_dsn: SecretStr | None = None
+    alert_webhook_url: SecretStr | None = None
+    ollama_url: str | None = None
+    user_agent_contact_email: str | None = None
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_is_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def _check_db_url(cls, value: str) -> str:
+        if not value.startswith(("postgresql", "sqlite")):
+            raise ValueError("must be a postgresql:// or sqlite:// SQLAlchemy URL")
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_url(cls, value: str) -> str:
+        if not value.startswith(("redis://", "rediss://", "unix://")):
+            raise ValueError("must start with redis://, rediss:// or unix://")
+        return value
+
+    @field_validator("user_agent_contact_email")
+    @classmethod
+    def _check_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        local, _, domain = value.partition("@")
+        if not local or "." not in domain or " " in value:
+            raise ValueError("must be a valid email address")
+        return value.strip()
+
+
+# ---------------------------------------------------------------------- config.yaml
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SearchConfig(_Strict):
+    provider: Literal["serpapi", "dataforseo"] = "serpapi"
+    results_per_query: int = Field(10, ge=1, le=100)
+    max_pages: int = Field(3, ge=1, le=10)
+    monthly_budget: int = Field(250, ge=0, description="Max paid search requests per month")
+
+
+class CrawlConfig(_Strict):
+    min_delay: float = Field(2, ge=0)
+    max_delay: float = Field(5, ge=0)
+    timeout: float = Field(20, gt=0)
+    max_retries: int = Field(3, ge=0, le=10)
+    max_pages_per_site: int = Field(25, ge=1, le=500)
+    sample_articles: int = Field(5, ge=1, le=20)
+    recrawl_after_days: int = Field(30, ge=0)
+
+    @model_validator(mode="after")
+    def _delays_ordered(self) -> CrawlConfig:
+        if self.max_delay < self.min_delay:
+            raise ValueError(
+                f"crawl.max_delay ({self.max_delay}) must be >= crawl.min_delay ({self.min_delay})"
+            )
+        return self
+
+
+class ClassifierConfig(_Strict):
+    dofollow_threshold: float = Field(0.8, ge=0, le=1)
+    nofollow_threshold: float = Field(0.2, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _thresholds_ordered(self) -> ClassifierConfig:
+        if self.nofollow_threshold >= self.dofollow_threshold:
+            raise ValueError(
+                "classifier.nofollow_threshold must be lower than classifier.dofollow_threshold"
+            )
+        return self
+
+
+class AppConfig(_Strict):
+    niches: list[str] = Field(min_length=1)
+    footprints: list[str] = Field(min_length=1)
+    search: SearchConfig = SearchConfig()
+    crawl: CrawlConfig = CrawlConfig()
+    classifier: ClassifierConfig = ClassifierConfig()
+    blocklist: list[str] = Field(default_factory=list)
+    seed_csv: Path | None = None
+    google_sheet_id: str | None = None
+
+    @field_validator("niches", "footprints")
+    @classmethod
+    def _clean_strings(cls, values: list[str]) -> list[str]:
+        cleaned = [v.strip() for v in values if v and v.strip()]
+        if not cleaned:
+            raise ValueError("must contain at least one non-empty entry")
+        # keep order, drop case-insensitive duplicates
+        seen: set[str] = set()
+        out: list[str] = []
+        for v in cleaned:
+            if v.lower() not in seen:
+                seen.add(v.lower())
+                out.append(v)
+        return out
+
+    @field_validator("blocklist")
+    @classmethod
+    def _normalise_blocklist(cls, values: list[str]) -> list[str]:
+        out: list[str] = []
+        for v in values:
+            try:
+                domain = normalise_domain(v)
+            except InvalidDomainError as exc:
+                raise ValueError(f"invalid blocklist entry {v!r}: {exc}") from exc
+            if domain not in out:
+                out.append(domain)
+        return out
+
+
+# ------------------------------------------------------------------------- loading
+
+
+def load_settings(**overrides: Any) -> Settings:
+    """Load secrets from env/.env. Keyword overrides win (used by tests)."""
+    try:
+        return Settings(**overrides)
+    except ValidationError as exc:
+        raise ConfigError(
+            _format_validation_error("environment (.env)", exc)
+            + "\nSee .env.example for the expected variables."
+        ) from None
+
+
+def resolve_config_path(path: str | Path | None = None) -> Path:
+    if path is not None:
+        return Path(path)
+    return Path(os.environ.get(CONFIG_PATH_ENV, DEFAULT_CONFIG_PATH))
+
+
+def load_config(path: str | Path | None = None) -> AppConfig:
+    """Load and validate ``config.yaml`` (or ``$PROSPECTOR_CONFIG``)."""
+    cfg_path = resolve_config_path(path)
+    if not cfg_path.is_file():
+        raise ConfigError(
+            f"Config file not found: {cfg_path}. "
+            "Copy config.example.yaml to config.yaml and edit it."
+        )
+    try:
+        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{cfg_path} is not valid YAML: {exc}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{cfg_path} must contain a YAML mapping at the top level")
+    try:
+        return AppConfig.model_validate(data)
+    except ValidationError as exc:
+        raise ConfigError(_format_validation_error(str(cfg_path), exc)) from None
+
+
+class AppContext:
+    """Settings + config, loaded lazily so commands only validate what they use."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        config: AppConfig | None = None,
+        config_path: str | Path | None = None,
+    ) -> None:
+        self._settings = settings
+        self._config = config
+        self._config_path = config_path
+
+    @cached_property
+    def settings(self) -> Settings:
+        return self._settings or load_settings()
+
+    @cached_property
+    def config(self) -> AppConfig:
+        return self._config or load_config(self._config_path)
+
+    def require_search_key(self) -> SecretStr:
+        """API key for the configured search provider, or a clear error."""
+        provider = self.config.search.provider
+        if provider == "serpapi":
+            if self.settings.serpapi_key is None:
+                raise ConfigError("SERPAPI_KEY is not set (search.provider is 'serpapi').")
+            return self.settings.serpapi_key
+        raise ConfigError(f"search provider {provider!r} has no key configured yet")
+
+    def require_contact_email(self) -> str:
+        """Contact email for the crawler User-Agent; crawling without it is refused."""
+        if not self.settings.user_agent_contact_email:
+            raise ConfigError(
+                "USER_AGENT_CONTACT_EMAIL is not set. The crawler identifies itself with a "
+                "contact address and will not run without one."
+            )
+        return self.settings.user_agent_contact_email

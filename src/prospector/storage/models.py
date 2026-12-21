@@ -1,0 +1,261 @@
+"""SQLAlchemy 2.0 models.
+
+Enumerations are plain strings guarded by CHECK constraints, so the schema works the same
+on PostgreSQL and SQLite and adding a value is a one-line migration.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Text,
+    TypeDecorator,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class UTCDateTime(TypeDecorator):
+    """Timezone-aware datetime. SQLite drops tzinfo; this puts UTC back on read."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value
+
+
+# --------------------------------------------------------------------------- enums
+
+
+class SiteStatus(StrEnum):
+    NEW = "new"
+    CRAWLED = "crawled"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+    SKIPPED = "skipped"
+
+
+class Pricing(StrEnum):
+    FREE = "free"
+    PAID = "paid"
+    SPONSORED = "sponsored"
+    NOT_STATED = "not_stated"
+
+
+class StatedPolicy(StrEnum):
+    DOFOLLOW = "dofollow"
+    NOFOLLOW = "nofollow"
+    SPONSORED = "sponsored"
+    UGC = "ugc"
+    NOT_MENTIONED = "not_mentioned"
+
+
+class FinalLabel(StrEnum):
+    DOFOLLOW = "dofollow"
+    NOFOLLOW = "nofollow"
+    MIXED = "mixed"
+    UNKNOWN = "unknown"
+
+
+class ContactType(StrEnum):
+    EMAIL = "email"
+    FORM = "form"
+    SOCIAL = "social"
+    EDITOR = "editor"
+
+
+def _check_in(column: str, enum: type[StrEnum], name: str) -> CheckConstraint:
+    values = ", ".join(f"'{v.value}'" for v in enum)
+    return CheckConstraint(f"{column} IN ({values})", name=name)
+
+
+# ---------------------------------------------------------------------------- base
+
+NAMING_CONVENTION = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+_FK = {"ondelete": "CASCADE"}
+
+
+# -------------------------------------------------------------------------- tables
+
+
+class Website(Base):
+    __tablename__ = "websites"
+    __table_args__ = (_check_in("status", SiteStatus, "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    domain: Mapped[str] = mapped_column(String(253), unique=True, nullable=False)
+    site_name: Mapped[str | None] = mapped_column(String(300))
+    niche: Mapped[str | None] = mapped_column(String(100), index=True)
+    language: Mapped[str | None] = mapped_column(String(20))
+    country: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=SiteStatus.NEW.value, index=True
+    )
+    skip_reason: Mapped[str | None] = mapped_column(Text)
+    first_seen: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    last_crawled: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+
+    guest_post_pages: Mapped[list[GuestPostPage]] = relationship(
+        back_populates="website", cascade="all, delete-orphan", passive_deletes=True
+    )
+    link_policy: Mapped[LinkPolicy | None] = relationship(
+        back_populates="website", cascade="all, delete-orphan", passive_deletes=True
+    )
+    contacts: Mapped[list[Contact]] = relationship(
+        back_populates="website", cascade="all, delete-orphan", passive_deletes=True
+    )
+    sample_articles: Mapped[list[SampleArticle]] = relationship(
+        back_populates="website", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class GuestPostPage(Base):
+    __tablename__ = "guest_post_pages"
+    __table_args__ = (
+        UniqueConstraint("website_id", "url"),
+        _check_in("pricing", Pricing, "pricing"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_id: Mapped[int] = mapped_column(ForeignKey("websites.id", **_FK), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    guidelines_summary: Mapped[str | None] = mapped_column(Text)
+    accepted_topics: Mapped[list[str] | None] = mapped_column(JSON)
+    word_count_rule: Mapped[str | None] = mapped_column(String(200))
+    pricing: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=Pricing.NOT_STATED.value
+    )
+    pricing_source_text: Mapped[str | None] = mapped_column(Text)
+    source_url: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    website: Mapped[Website] = relationship(back_populates="guest_post_pages")
+
+
+class LinkPolicy(Base):
+    __tablename__ = "link_policies"
+    __table_args__ = (
+        _check_in("stated_policy", StatedPolicy, "stated_policy"),
+        _check_in("final_label", FinalLabel, "final_label"),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_range"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_id: Mapped[int] = mapped_column(
+        ForeignKey("websites.id", **_FK), unique=True, nullable=False
+    )
+    stated_policy: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=StatedPolicy.NOT_MENTIONED.value
+    )
+    stated_evidence: Mapped[str | None] = mapped_column(Text)
+    observed_dofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    observed_nofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    observed_ratio: Mapped[float | None] = mapped_column(Float)
+    final_label: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=FinalLabel.UNKNOWN.value, index=True
+    )
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    review_note: Mapped[str | None] = mapped_column(Text)
+    classified_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+    website: Mapped[Website] = relationship(back_populates="link_policy")
+
+
+class Contact(Base):
+    __tablename__ = "contacts"
+    __table_args__ = (
+        UniqueConstraint("website_id", "type", "value"),
+        _check_in("type", ContactType, "type"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_id: Mapped[int] = mapped_column(ForeignKey("websites.id", **_FK), nullable=False)
+    type: Mapped[str] = mapped_column(String(20), nullable=False)
+    value: Mapped[str] = mapped_column(String(500), nullable=False)
+    source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    found_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+    website: Mapped[Website] = relationship(back_populates="contacts")
+
+
+class SampleArticle(Base):
+    __tablename__ = "sample_articles"
+    __table_args__ = (UniqueConstraint("website_id", "url"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_id: Mapped[int] = mapped_column(ForeignKey("websites.id", **_FK), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str | None] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    outbound_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dofollow_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    nofollow_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    website: Mapped[Website] = relationship(back_populates="sample_articles")
+
+
+class CrawlLog(Base):
+    __tablename__ = "crawl_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_id: Mapped[int | None] = mapped_column(ForeignKey("websites.id", **_FK), index=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    stage: Mapped[str] = mapped_column(String(50), nullable=False)
+    url: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(Text)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+
+class SearchQuery(Base):
+    __tablename__ = "search_queries"
+    __table_args__ = (Index("ix_search_queries_lookup", "query", "provider", "page", "run_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(30), nullable=False)
+    page: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    results_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)

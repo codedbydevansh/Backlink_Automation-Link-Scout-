@@ -1,0 +1,343 @@
+"""Repository layer. Every write is an UPSERT keyed on the natural key, so re-running any
+stage updates rows instead of duplicating them.
+
+Repositories never commit: the caller owns the transaction (see ``db.session_scope``),
+which lets a whole site be written atomically.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from prospector.domain_utils import normalise_domain
+from prospector.storage.models import (
+    Base,
+    Contact,
+    ContactType,
+    CrawlLog,
+    FinalLabel,
+    GuestPostPage,
+    LinkPolicy,
+    Pricing,
+    SampleArticle,
+    SearchQuery,
+    SiteStatus,
+    StatedPolicy,
+    Website,
+    utcnow,
+)
+
+
+def build_upsert(
+    dialect_name: str,
+    model: type[Base],
+    values: dict[str, Any],
+    conflict_cols: Sequence[str],
+    update_cols: Iterable[str] | None = None,
+):
+    """Build ``INSERT ... ON CONFLICT (conflict_cols) DO UPDATE ... RETURNING id``.
+
+    ``update_cols`` defaults to every key in ``values`` that is not a conflict column.
+    When there is nothing to update, the conflict column is "updated" to itself so the
+    statement still RETURNs the existing id.
+    """
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    elif dialect_name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        raise RuntimeError(f"unsupported database dialect: {dialect_name}")
+    stmt = insert(model).values(**values)
+    source = update_cols if update_cols is not None else values
+    cols = [c for c in source if c not in conflict_cols]
+    first = conflict_cols[0]
+    set_ = {c: stmt.excluded[c] for c in cols} or {first: stmt.excluded[first]}
+    stmt = stmt.on_conflict_do_update(index_elements=list(conflict_cols), set_=set_)
+    return stmt.returning(model.id)
+
+
+def upsert(
+    session: Session,
+    model: type[Base],
+    values: dict[str, Any],
+    conflict_cols: Sequence[str],
+    update_cols: Iterable[str] | None = None,
+) -> int:
+    """Execute :func:`build_upsert` on the session's database; returns the row id."""
+    dialect = session.get_bind().dialect.name
+    stmt = build_upsert(dialect, model, values, conflict_cols, update_cols)
+    return session.execute(stmt).scalar_one()
+
+
+def _validate_columns(model: type[Base], fields: dict[str, Any]) -> None:
+    unknown = set(fields) - set(model.__table__.columns.keys())
+    if unknown:
+        raise ValueError(f"unknown {model.__tablename__} columns: {sorted(unknown)}")
+
+
+def _enum_value(enum, value: Any) -> str:
+    return enum(value).value  # raises ValueError for unknown values
+
+
+def month_start(now: datetime | None = None) -> datetime:
+    """Start of the current search cycle (calendar month, UTC)."""
+    now = (now or utcnow()).astimezone(UTC)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+# ------------------------------------------------------------------------ websites
+
+
+class WebsiteRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def upsert(self, domain: str, **fields: Any) -> int:
+        """Insert or update by domain. ``None`` values are ignored, so a partial update
+        never wipes data written by another stage. ``first_seen`` is never overwritten."""
+        fields = {k: v for k, v in fields.items() if v is not None}
+        fields.pop("first_seen", None)
+        _validate_columns(Website, fields)
+        if "status" in fields:
+            fields["status"] = _enum_value(SiteStatus, fields["status"])
+        values = {"domain": normalise_domain(domain), **fields}
+        return upsert(self.s, Website, values, ["domain"])
+
+    def get(self, domain: str) -> Website | None:
+        stmt = select(Website).where(Website.domain == normalise_domain(domain))
+        return self.s.execute(stmt.execution_options(populate_existing=True)).scalar_one_or_none()
+
+    def get_by_id(self, website_id: int) -> Website | None:
+        return self.s.get(Website, website_id, populate_existing=True)
+
+    def set_status(
+        self,
+        website_id: int,
+        status: SiteStatus | str,
+        *,
+        skip_reason: str | None = None,
+        http_status: int | None = None,
+        crawled_at: datetime | None = None,
+    ) -> None:
+        values: dict[str, Any] = {
+            "status": _enum_value(SiteStatus, status),
+            "skip_reason": skip_reason,
+        }
+        if http_status is not None:
+            values["http_status"] = http_status
+        if crawled_at is not None:
+            values["last_crawled"] = crawled_at
+        self.s.execute(update(Website).where(Website.id == website_id).values(**values))
+
+    def list_by_status(
+        self, *statuses: SiteStatus | str, limit: int | None = None
+    ) -> list[Website]:
+        wanted = [_enum_value(SiteStatus, s) for s in statuses]
+        stmt = select(Website).where(Website.status.in_(wanted)).order_by(Website.id)
+        if limit:
+            stmt = stmt.limit(limit)
+        return list(self.s.execute(stmt).scalars())
+
+    def recently_crawled(
+        self, domains: Iterable[str], days: int, now: datetime | None = None
+    ) -> set[str]:
+        """Subset of ``domains`` crawled within the last ``days`` days."""
+        domains = list(domains)
+        if not domains or days <= 0:
+            return set()
+        cutoff = (now or utcnow()) - timedelta(days=days)
+        stmt = select(Website.domain).where(
+            Website.domain.in_(domains), Website.last_crawled >= cutoff
+        )
+        return set(self.s.execute(stmt).scalars())
+
+    def count_by_status(self) -> dict[str, int]:
+        stmt = select(Website.status, func.count()).group_by(Website.status)
+        return {status: n for status, n in self.s.execute(stmt)}
+
+
+# ------------------------------------------------------------------ child entities
+
+
+class GuestPostPageRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def upsert(self, website_id: int, url: str, **fields: Any) -> int:
+        _validate_columns(GuestPostPage, fields)
+        if "pricing" in fields:
+            fields["pricing"] = _enum_value(Pricing, fields["pricing"])
+        values = {"website_id": website_id, "url": url, **fields, "updated_at": utcnow()}
+        return upsert(self.s, GuestPostPage, values, ["website_id", "url"])
+
+    def for_site(self, website_id: int) -> list[GuestPostPage]:
+        stmt = select(GuestPostPage).where(GuestPostPage.website_id == website_id)
+        return list(self.s.execute(stmt.execution_options(populate_existing=True)).scalars())
+
+
+class LinkPolicyRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def upsert(self, website_id: int, **fields: Any) -> int:
+        _validate_columns(LinkPolicy, fields)
+        if "stated_policy" in fields:
+            fields["stated_policy"] = _enum_value(StatedPolicy, fields["stated_policy"])
+        if "final_label" in fields:
+            fields["final_label"] = _enum_value(FinalLabel, fields["final_label"])
+        conf = fields.get("confidence")
+        if conf is not None and not 0 <= conf <= 1:
+            raise ValueError(f"confidence must be in [0, 1], got {conf}")
+        fields.setdefault("classified_at", utcnow())
+        values = {"website_id": website_id, **fields}
+        return upsert(self.s, LinkPolicy, values, ["website_id"])
+
+    def get(self, website_id: int) -> LinkPolicy | None:
+        stmt = select(LinkPolicy).where(LinkPolicy.website_id == website_id)
+        return self.s.execute(stmt.execution_options(populate_existing=True)).scalar_one_or_none()
+
+
+class ContactRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def upsert(
+        self,
+        website_id: int,
+        type: ContactType | str,  # noqa: A002 - mirrors the column name
+        value: str,
+        source_url: str,
+        found_at: datetime | None = None,
+    ) -> int:
+        """Re-finding a contact refreshes ``source_url`` and ``found_at``."""
+        ctype = _enum_value(ContactType, type)
+        value = value.strip()
+        if ctype == ContactType.EMAIL:
+            value = value.lower()
+        if not value:
+            raise ValueError("contact value is empty")
+        if not source_url:
+            raise ValueError("every contact needs a source_url")
+        values = {
+            "website_id": website_id,
+            "type": ctype,
+            "value": value,
+            "source_url": source_url,
+            "found_at": found_at or utcnow(),
+        }
+        return upsert(self.s, Contact, values, ["website_id", "type", "value"])
+
+    def for_site(self, website_id: int) -> list[Contact]:
+        stmt = select(Contact).where(Contact.website_id == website_id).order_by(Contact.id)
+        return list(self.s.execute(stmt.execution_options(populate_existing=True)).scalars())
+
+
+class SampleArticleRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def upsert(self, website_id: int, url: str, **fields: Any) -> int:
+        _validate_columns(SampleArticle, fields)
+        values = {"website_id": website_id, "url": url, **fields}
+        return upsert(self.s, SampleArticle, values, ["website_id", "url"])
+
+    def for_site(self, website_id: int) -> list[SampleArticle]:
+        stmt = select(SampleArticle).where(SampleArticle.website_id == website_id)
+        return list(self.s.execute(stmt.execution_options(populate_existing=True)).scalars())
+
+
+# ------------------------------------------------------------------- logs / search
+
+
+class CrawlLogRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def add(
+        self,
+        *,
+        stage: str,
+        status: str,
+        website_id: int | None = None,
+        run_id: str | None = None,
+        url: str | None = None,
+        http_status: int | None = None,
+        error: str | None = None,
+        duration_ms: int | None = None,
+    ) -> CrawlLog:
+        row = CrawlLog(
+            website_id=website_id,
+            run_id=run_id,
+            stage=stage,
+            url=url,
+            status=status,
+            http_status=http_status,
+            error=error,
+            duration_ms=duration_ms,
+        )
+        self.s.add(row)
+        self.s.flush()
+        return row
+
+
+class SearchQueryRepo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    def record(
+        self,
+        query: str,
+        provider: str,
+        page: int,
+        results_count: int,
+        run_at: datetime | None = None,
+    ) -> SearchQuery:
+        row = SearchQuery(
+            query=query,
+            provider=provider,
+            page=page,
+            results_count=results_count,
+            run_at=run_at or utcnow(),
+        )
+        self.s.add(row)
+        self.s.flush()
+        return row
+
+    def already_run_this_cycle(
+        self, query: str, provider: str, page: int, now: datetime | None = None
+    ) -> bool:
+        stmt = select(SearchQuery.id).where(
+            SearchQuery.query == query,
+            SearchQuery.provider == provider,
+            SearchQuery.page == page,
+            SearchQuery.run_at >= month_start(now),
+        )
+        return self.s.execute(stmt.limit(1)).first() is not None
+
+    def count_this_cycle(self, provider: str | None = None, now: datetime | None = None) -> int:
+        stmt = select(func.count(SearchQuery.id)).where(SearchQuery.run_at >= month_start(now))
+        if provider:
+            stmt = stmt.where(SearchQuery.provider == provider)
+        return self.s.execute(stmt).scalar_one()
+
+
+# ---------------------------------------------------------------------- bundle
+
+
+class Repos:
+    """All repositories bound to one session (one transaction)."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.websites = WebsiteRepo(session)
+        self.guest_post_pages = GuestPostPageRepo(session)
+        self.link_policies = LinkPolicyRepo(session)
+        self.contacts = ContactRepo(session)
+        self.sample_articles = SampleArticleRepo(session)
+        self.crawl_log = CrawlLogRepo(session)
+        self.search_queries = SearchQueryRepo(session)
