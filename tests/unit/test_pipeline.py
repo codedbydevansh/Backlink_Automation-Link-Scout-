@@ -225,3 +225,81 @@ def test_crawl_site_requires_contact_email(engine) -> None:
     ctx = WorkerContext(make_config(), make_session_factory(engine), None, crawl_site, None)
     with pytest.raises(ConfigError, match="USER_AGENT_CONTACT_EMAIL"):
         crawl_site(DOMAIN, "r", ctx)
+
+
+@respx.mock
+def test_crawl_site_stores_extracted_data(engine) -> None:
+    mount(respx.mock)
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        wid = Repos(s).websites.upsert(DOMAIN, status="new")
+    cfg = make_config(min_delay=0, max_delay=0, js_fallback=False)
+    ctx = WorkerContext(cfg, factory, redis=None, handler=crawl_site, contact_email=EMAIL)
+
+    assert crawl_site(DOMAIN, "run-z", ctx) == "crawled: ok"
+    # a second crawl updates rows; it never duplicates them
+    assert crawl_site(DOMAIN, "run-z2", ctx) == "crawled: ok"
+
+    with session_scope(factory) as s:
+        repos = Repos(s)
+        site = repos.websites.get(DOMAIN)
+        assert (site.site_name, site.language, site.country) == ("Growth Notes", "en", "India")
+
+        [page] = repos.guest_post_pages.for_site(wid)
+        assert page.url == page.source_url == f"{BASE}/write-for-us/"
+        assert page.accepted_topics == ["SEO", "content marketing", "PPC", "analytics"]
+        assert page.word_count_rule == "min 1200 words"
+        assert (page.pricing, page.pricing_source_text) == ("free", "Guest posting is free.")
+        assert "1,200 words" in page.guidelines_summary
+
+        contacts = {(c.type, c.value): c.source_url for c in repos.contacts.for_site(wid)}
+        assert contacts == {
+            ("email", "hello@examplesite.com"): f"{BASE}/contact/",
+            ("email", "editor@examplesite.com"): f"{BASE}/write-for-us/",
+            ("form", f"{BASE}/contact/"): f"{BASE}/contact/",
+            ("social", "https://twitter.com/growthnotes"): f"{BASE}/",
+        }
+
+        articles = repos.sample_articles.for_site(wid)
+        assert len(articles) == 5
+        first = next(a for a in articles if a.url.endswith("/guest-post-alpha-seo-tips/"))
+        assert first.title == "Guest Post Alpha Seo Tips"
+        assert first.published_at.year == 2024
+        # body + author-bio links only; the nav Twitter link is stored but not counted
+        assert (first.outbound_links, first.dofollow_links, first.nofollow_links) == (3, 2, 1)
+        assert {lk["url"]: (lk["zone"], lk["rel"]) for lk in first.links} == {
+            "https://twitter.com/growthnotes": ("nav", []),
+            "https://moz.com/learn/seo": ("body", []),
+            "https://ahrefs.com/blog/": ("body", ["nofollow"]),
+            "https://guest-author-site.com/": ("body", []),
+        }
+
+
+@respx.mock
+def test_skipped_site_gets_no_extraction(engine) -> None:
+    mount(respx.mock, {"/terms-of-service/": html(read("terms_forbid.html"))})
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        wid = Repos(s).websites.upsert(DOMAIN, status="new")
+    cfg = make_config(min_delay=0, max_delay=0, js_fallback=False)
+    crawl_site(DOMAIN, "run-s", WorkerContext(cfg, factory, None, crawl_site, EMAIL))
+    with session_scope(factory) as s:
+        repos = Repos(s)
+        assert repos.websites.get(DOMAIN).site_name is None
+        assert repos.contacts.for_site(wid) == []
+        assert repos.guest_post_pages.for_site(wid) == []
+        assert repos.sample_articles.for_site(wid) == []
+
+
+@respx.mock
+async def test_soft_404_guidelines_page_is_not_stored(clock) -> None:
+    from prospector.crawler.pipeline import extract_result
+
+    # no write-for-us link on the homepage, and the fallback path returns a generic page
+    home = read("home.html").replace('<a href="/write-for-us/">Write for Us</a>', "")
+    mount(respx.mock, {"/": html(home), "/write-for-us/": html("<main><h1>Blog</h1></main>")})
+    res = await crawl(clock)
+    assert "guidelines" in res.pages  # fetched (200) ...
+    extraction = extract_result(res)
+    assert extraction.guidelines is None  # ... but it isn't a guidelines page
+    assert not any("write-for-us" in c.source_url for c in extraction.contacts)

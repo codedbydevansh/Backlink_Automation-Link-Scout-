@@ -230,6 +230,9 @@ class SampleArticle(Base):
     outbound_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     dofollow_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     nofollow_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # every outbound link: [{"url", "rel": [...], "anchor", "zone"}]; zone lets the
+    # classifier count only links in the article body
+    links: Mapped[list[dict] | None] = mapped_column(JSON)
 
     website: Mapped[Website] = relationship(back_populates="sample_articles")
 

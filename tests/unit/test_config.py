@@ -36,6 +36,7 @@ def test_example_config_loads() -> None:
     assert cfg.crawl.recrawl_after_days == 30
     assert cfg.classifier.dofollow_threshold == 0.8
     assert "medium.com" in cfg.blocklist
+    assert cfg.extraction.ollama_model == "llama3.2" and cfg.extraction.summary_sentences == 3
 
 
 def test_config_path_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,6 +78,8 @@ def test_non_mapping_yaml(tmp_path: Path) -> None:
         (lambda d: d.update(niches=["  "]), "non-empty"),
         (lambda d: d["crawl"].update(timout=10), "crawl.timout"),  # typo is caught
         (lambda d: d.update(blocklist=["not a domain"]), "invalid blocklist entry"),
+        (lambda d: d["extraction"].update(summary_sentences=0), "extraction.summary_sentences"),
+        (lambda d: d["extraction"].update(ollama_model=""), "extraction.ollama_model"),
     ],
 )
 def test_invalid_config_values(tmp_path: Path, mutate, message: str) -> None:

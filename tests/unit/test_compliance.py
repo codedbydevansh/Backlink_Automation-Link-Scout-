@@ -24,7 +24,11 @@ FORBIDDEN_PATTERNS = {
 }
 
 # path relative to src/prospector -> reason. Keep this list tiny and reviewed.
-ALLOWED_WRITE_CALLS: dict[str, str] = {}
+ALLOWED_WRITE_CALLS: dict[str, str] = {
+    # Ollama's /api/generate only accepts POST. The URL is the operator's own OLLAMA_URL
+    # from .env (a local LLM server), never a crawled site; see test_extractors_summary.
+    "extractors/summariser.py": "local Ollama summary API (POST /api/generate)",
+}
 
 
 def _source_files() -> list[Path]:
@@ -50,6 +54,17 @@ def test_guard_patterns() -> None:
 
 def test_source_tree_exists() -> None:
     assert _source_files(), "no source files found"
+
+
+def test_allowed_write_calls_are_minimal() -> None:
+    """Allow-listed files may only POST to Ollama's /api/generate, nothing else."""
+    http = FORBIDDEN_PATTERNS["HTTP write method"]
+    for rel in ALLOWED_WRITE_CALLS:
+        text = (SRC / rel).read_text(encoding="utf-8")
+        matches = list(http.finditer(text))
+        assert len(matches) == 1, f"{rel}: expected exactly one write call"
+        line = text[matches[0].start() : text.index("\n", matches[0].start() + 200)]
+        assert "/api/generate" in line, f"{rel}: write call must target /api/generate"
 
 
 def test_no_outreach_capabilities() -> None:

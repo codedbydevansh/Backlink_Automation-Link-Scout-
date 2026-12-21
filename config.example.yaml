@@ -34,6 +34,11 @@ classifier:
   dofollow_threshold: 0.8
   nofollow_threshold: 0.2
 
+extraction:
+  ollama_model: llama3.2     # only used when OLLAMA_URL is set and reachable
+  ollama_timeout: 60
+  summary_sentences: 3       # guideline summary length (Ollama or key sentences)
+
 queue:
   retry_intervals: [60, 300, 900]   # wait before retry 1, 2, 3 (crawl.max_retries retries)
   job_timeout: 1800                 # one site may take at most this many seconds

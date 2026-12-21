@@ -134,6 +134,13 @@ class WebsiteRepo:
             values["last_crawled"] = crawled_at
         self.s.execute(update(Website).where(Website.id == website_id).values(**values))
 
+    def set_info(self, website_id: int, **fields: Any) -> None:
+        """Update site facts (site_name, language, country...); ``None`` keeps the old value."""
+        fields = {k: v for k, v in fields.items() if v is not None}
+        _validate_columns(Website, fields)
+        if fields:
+            self.s.execute(update(Website).where(Website.id == website_id).values(**fields))
+
     def list_by_status(
         self, *statuses: SiteStatus | str, limit: int | None = None
     ) -> list[Website]:

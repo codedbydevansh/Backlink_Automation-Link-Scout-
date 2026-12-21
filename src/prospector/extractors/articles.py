@@ -1,0 +1,271 @@
+"""Sample articles: url, title, published date, and every outbound link with its rel.
+
+Each link also records the page *zone* it sits in (body, bio, nav, header, footer,
+sidebar, comments, social) so the link classifier (phase 6) can count only links in
+the article body. Page-wide ``<meta name="robots" content="nofollow">`` and the
+``X-Robots-Tag`` header are recorded too: they make every link nofollow.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup, Tag
+
+from prospector.crawler.html import soup_of
+from prospector.domain_utils import try_normalise_domain
+from prospector.extractors.text import json_ld, ld_types, meta_content
+
+NOFOLLOW_RELS = {"nofollow", "sponsored", "ugc"}
+BODY_ZONES = {"body", "bio"}  # where a guest author's links live
+MAX_LINKS = 300
+
+_ARTICLE_SELECTORS = (
+    "article",
+    "[itemtype*='BlogPosting']",
+    "[itemtype*='Article']",
+    ".entry-content",
+    ".post-content",
+    ".article-content",
+    ".article-body",
+    ".post-body",
+    "main",
+    "[role=main]",
+)
+_ZONE_BY_TAG = {"nav": "nav", "header": "header", "footer": "footer", "aside": "sidebar"}
+_ZONE_BY_ROLE = {
+    "navigation": "nav",
+    "banner": "header",
+    "contentinfo": "footer",
+    "complementary": "sidebar",
+}
+
+
+def _hint(words: str) -> re.Pattern[str]:
+    """Match class/id tokens such as ``author-bio`` or ``site_footer``."""
+    return re.compile(rf"(^|[-_\s])({words})([-_\s]|$)", re.I)
+
+
+_ZONE_HINTS = [
+    ("comments", _hint(r"comments?|comment-list|respond|disqus|replies")),
+    ("social", _hint(r"share|sharing|social|sharedaddy|addtoany|sociable")),
+    (
+        "bio",
+        _hint(r"author[-_]?(bio|box|info|description|card)|about[-_]the[-_]author|byline-bio|bio"),
+    ),
+    (
+        "sidebar",
+        _hint(r"sidebar|widget|widget-area|related|recommended|popular|newsletter|ads?|advert"),
+    ),
+    ("nav", _hint(r"nav|navbar|menu|breadcrumbs?|pagination|toc")),
+    ("footer", _hint(r"footer|site-footer|colophon")),
+    ("header", _hint(r"header|masthead|site-header|topbar")),
+]
+_SOCIAL_HOSTS = re.compile(
+    r"(^|\.)(twitter\.com|x\.com|facebook\.com|linkedin\.com|instagram\.com|pinterest\.com|"
+    r"reddit\.com|whatsapp\.com|t\.me|telegram\.me|tiktok\.com|threads\.net)$",
+    re.I,
+)
+_DATE_IN_URL = re.compile(r"/(20\d\d|19\d\d)/(0?[1-9]|1[0-2])(?:/(0?[1-9]|[12]\d|3[01]))?/")
+_TITLE_SEP = re.compile(r"\s+[|–—·•»]\s+|\s+-\s+")
+
+
+@dataclass(frozen=True)
+class OutboundLink:
+    url: str
+    rel: list[str]
+    anchor: str
+    zone: str
+
+    @property
+    def nofollow(self) -> bool:
+        return bool(NOFOLLOW_RELS & set(self.rel))
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class ArticleData:
+    url: str
+    title: str | None = None
+    published_at: datetime | None = None
+    links: list[OutboundLink] = field(default_factory=list)
+    meta_nofollow: bool = False  # <meta name="robots" content="nofollow">
+    header_nofollow: bool = False  # X-Robots-Tag: nofollow
+
+    @property
+    def page_nofollow(self) -> bool:
+        return self.meta_nofollow or self.header_nofollow
+
+    def counts(self, zones: set[str] | None = None) -> tuple[int, int, int]:
+        """(outbound, dofollow, nofollow), page-level nofollow applied."""
+        links = [lk for lk in self.links if zones is None or lk.zone in zones]
+        nofollow = len(links) if self.page_nofollow else sum(lk.nofollow for lk in links)
+        return len(links), len(links) - nofollow, nofollow
+
+
+# ---------------------------------------------------------------------- dates
+
+
+def parse_date(value: str | None) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    value = value.strip()
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            m = re.match(r"(\d{4})-(\d{2})-(\d{2})", value)
+            if not m:
+                return None
+            dt = datetime(int(m[1]), int(m[2]), int(m[3]))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    dt = dt.astimezone(UTC)
+    return dt if 1995 <= dt.year <= 2100 else None
+
+
+def published_date(soup: BeautifulSoup, url: str) -> datetime | None:
+    for candidate in (
+        meta_content(soup, "article:published_time", "og:published_time"),
+        meta_content(soup, "datePublished", "pubdate", "publish-date", "date", "dc.date"),
+    ):
+        if dt := parse_date(candidate):
+            return dt
+    for obj in json_ld(soup):
+        is_article = ld_types(obj) & {"Article", "BlogPosting", "NewsArticle", "WebPage"}
+        if is_article and (dt := parse_date(obj.get("datePublished"))):
+            return dt
+    tag = soup.find(attrs={"itemprop": "datePublished"})
+    if tag and (dt := parse_date(tag.get("content") or tag.get("datetime"))):
+        return dt
+    for time in soup.find_all("time", attrs={"datetime": True}):
+        if dt := parse_date(time["datetime"]):
+            return dt
+    if m := _DATE_IN_URL.search(urlsplit(url).path):
+        return datetime(int(m[1]), int(m[2]), int(m[3] or 1), tzinfo=UTC)
+    return None
+
+
+# ---------------------------------------------------------------------- title
+
+
+def article_title(soup: BeautifulSoup, body: Tag | None) -> str | None:
+    if body is not None and (h1 := body.find("h1")):
+        text = h1.get_text(" ", strip=True)
+        if text:
+            return text[:500]
+    if og := meta_content(soup, "og:title", "twitter:title"):
+        return og[:500]
+    if h1 := soup.find("h1"):
+        text = h1.get_text(" ", strip=True)
+        if text:
+            return text[:500]
+    if soup.title:
+        title = soup.title.get_text(" ", strip=True)
+        return (_TITLE_SEP.split(title)[0].strip() or title)[:500] if title else None
+    return None
+
+
+# ---------------------------------------------------------------------- links
+
+
+def _hints(tag: Tag) -> str:
+    classes = tag.get("class") or []
+    if isinstance(classes, str):
+        classes = [classes]
+    return " ".join([*classes, tag.get("id") or ""])
+
+
+def link_zone(a: Tag, body: Tag | None) -> str:
+    """Innermost recognisable zone of a link; "body" if inside the article body."""
+    in_body = False
+    for parent in a.parents:
+        if parent is body:
+            in_body = True
+            break
+        if not isinstance(parent, Tag) or parent.name in ("html", "[document]"):
+            continue
+        if zone := _ZONE_BY_TAG.get(parent.name):
+            return zone
+        if zone := _ZONE_BY_ROLE.get((parent.get("role") or "").lower()):
+            return zone
+        hints = _hints(parent)
+        if hints.strip():
+            for zone, rx in _ZONE_HINTS:
+                if rx.search(hints):
+                    return zone
+    return "body" if in_body else "other"
+
+
+def _find_body(soup: BeautifulSoup) -> Tag | None:
+    for selector in _ARTICLE_SELECTORS:
+        found = soup.select_one(selector)
+        if found is not None and len(found.get_text(" ", strip=True)) >= 40:
+            return found
+    return None
+
+
+def outbound_links(soup: BeautifulSoup, page_url: str, domain: str) -> list[OutboundLink]:
+    """Every link to another registered domain, with rel and zone."""
+    body = _find_body(soup)
+    base_tag = soup.find("base", href=True)
+    base = urljoin(page_url, base_tag["href"]) if base_tag else page_url
+    out: list[OutboundLink] = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+            continue
+        url = urljoin(base, href).split("#", 1)[0]
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            continue
+        target = try_normalise_domain(parts.netloc)
+        if target is None or target == domain:
+            continue
+        rel = a.get("rel") or []
+        rel = sorted({r.lower() for r in (rel.split() if isinstance(rel, str) else rel)})
+        zone = link_zone(a, body)
+        if zone in BODY_ZONES and _SOCIAL_HOSTS.search(parts.netloc.lower().split(":")[0]):
+            zone = "social" if zone == "body" else zone
+        out.append(OutboundLink(url, rel, " ".join(a.get_text(" ").split())[:200], zone))
+        if len(out) >= MAX_LINKS:
+            break
+    return out
+
+
+def _robots_nofollow(value: str | None) -> bool:
+    if not value:
+        return False
+    tokens = {t.strip().lower() for t in re.split(r"[,\s]+", value)}
+    return bool(tokens & {"nofollow", "none"})
+
+
+def _header_nofollow(headers: dict[str, str]) -> bool:
+    """X-Robots-Tag: nofollow / none, also when aimed at one crawler ("googlebot: nofollow"):
+    Google is the one that matters for backlinks."""
+    values = [v for k, v in headers.items() if k.lower() == "x-robots-tag"]
+    return any(_robots_nofollow(v.replace(":", " ")) for v in values)
+
+
+def extract_article(
+    url: str, html: str, domain: str, headers: dict[str, str] | None = None
+) -> ArticleData:
+    soup = soup_of(html)
+    body = _find_body(soup)
+    metas = soup.find_all("meta", attrs={"name": re.compile(r"^(robots|googlebot)$", re.I)})
+    return ArticleData(
+        url=url,
+        title=article_title(soup, body),
+        published_at=published_date(soup, url),
+        links=outbound_links(soup, url, domain),
+        meta_nofollow=any(_robots_nofollow(m.get("content")) for m in metas),
+        header_nofollow=_header_nofollow(headers or {}),
+    )

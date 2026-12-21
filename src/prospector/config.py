@@ -140,6 +140,14 @@ class ClassifierConfig(_Strict):
         return self
 
 
+class ExtractionConfig(_Strict):
+    ollama_model: str = Field(
+        "llama3.2", min_length=1, description="Used only if OLLAMA_URL is set"
+    )
+    ollama_timeout: float = Field(60, gt=0)
+    summary_sentences: int = Field(3, ge=1, le=10)
+
+
 class QueueConfig(_Strict):
     """Worker queue tuning. Retry count is ``crawl.max_retries``."""
 
@@ -171,6 +179,7 @@ class AppConfig(_Strict):
     search: SearchConfig = SearchConfig()
     crawl: CrawlConfig = CrawlConfig()
     classifier: ClassifierConfig = ClassifierConfig()
+    extraction: ExtractionConfig = ExtractionConfig()
     queue: QueueConfig = QueueConfig()
     blocklist: list[str] = Field(default_factory=list)
     seed_csv: Path | None = None

@@ -9,6 +9,8 @@ Order of work (stops early when the site must be skipped):
 
 Outcome -> ``websites.status``: crawled / skipped (robots, terms, offsite redirect,
 crawl-delay) / blocked (401/403/429 on the homepage) / failed (homepage gone).
+Crawled sites then go through the extractors (site info, guidelines, contacts, sample
+articles) and everything is stored in one transaction.
 Network trouble raises :class:`TransientCrawlError` so the queue retries the site.
 """
 
@@ -49,6 +51,9 @@ from prospector.crawler.page_finder import (
 from prospector.crawler.rate_limiter import DomainRateLimiter
 from prospector.crawler.robots import RobotsUnavailableError
 from prospector.crawler.terms import find_scraping_prohibition
+from prospector.extractors.articles import BODY_ZONES
+from prospector.extractors.site import SiteExtraction, extract_site
+from prospector.extractors.summariser import Summariser, make_summariser
 from prospector.storage.db import session_scope
 from prospector.storage.models import SiteStatus, utcnow
 from prospector.storage.repositories import Repos
@@ -301,19 +306,64 @@ async def crawl_domain(
         return await SiteCrawler(domain, config, fetcher).crawl()
 
 
-def store_result(factory, website_id: int, result: SiteCrawlResult) -> None:
-    """Phase 4 stores the crawl outcome; phase 5+ adds extracted data in the same
-    transaction."""
+def extract_result(
+    result: SiteCrawlResult, summariser: Summariser | None = None
+) -> SiteExtraction | None:
+    """Extract data from a successfully crawled site (skipped/blocked sites get none)."""
+    if result.status != SiteStatus.CRAWLED or "home" not in result.pages:
+        return None
+    return extract_site(result.domain, result.pages, result.articles, summariser)
+
+
+def store_result(
+    factory, website_id: int, result: SiteCrawlResult, extraction: SiteExtraction | None = None
+) -> None:
+    """Crawl outcome and everything extracted, in one transaction per site."""
     reason = result.reason
     if result.evidence:
         reason = f'{reason}: "{result.evidence}"'
     with session_scope(factory) as s:
-        Repos(s).websites.set_status(
+        repos = Repos(s)
+        repos.websites.set_status(
             website_id,
             result.status,
             skip_reason=reason,
             http_status=result.http_status,
             crawled_at=utcnow(),
+        )
+        if extraction is not None:
+            _store_extraction(repos, website_id, extraction)
+
+
+def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None:
+    info = ex.info
+    repos.websites.set_info(
+        website_id, site_name=info.site_name, language=info.language, country=info.country
+    )
+    if (g := ex.guidelines) is not None:
+        repos.guest_post_pages.upsert(
+            website_id,
+            g.url,
+            guidelines_summary=g.summary,
+            accepted_topics=g.topics or None,
+            word_count_rule=g.word_count_rule,
+            pricing=g.pricing.pricing,
+            pricing_source_text=g.pricing.source_text,
+            source_url=g.url,
+        )
+    for contact in ex.contacts:
+        repos.contacts.upsert(website_id, contact.type, contact.value, contact.source_url)
+    for article in ex.articles:
+        outbound, dofollow, nofollow = article.counts(BODY_ZONES)
+        repos.sample_articles.upsert(
+            website_id,
+            article.url,
+            title=article.title,
+            published_at=article.published_at,
+            outbound_links=outbound,
+            dofollow_links=dofollow,
+            nofollow_links=nofollow,
+            links=[link.as_dict() for link in article.links],
         )
 
 
@@ -332,6 +382,24 @@ def _db_logger(factory, website_id: int, run_id: str) -> FetchLog:
             )
 
     return _log
+
+
+_summariser_cache: dict[tuple, Summariser] = {}
+
+
+def _summariser(ctx: Any) -> Summariser:
+    """One per worker process: Ollama if OLLAMA_URL answers, else key sentences."""
+    cfg = ctx.config.extraction
+    url = getattr(ctx, "ollama_url", None)
+    key = (url, cfg.ollama_model, cfg.summary_sentences, cfg.ollama_timeout)
+    if key not in _summariser_cache:
+        _summariser_cache[key] = make_summariser(
+            url,
+            cfg.ollama_model,
+            max_sentences=cfg.summary_sentences,
+            timeout=cfg.ollama_timeout,
+        )
+    return _summariser_cache[key]
 
 
 def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
@@ -359,7 +427,8 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
             renderer=renderer,
         )
     )
-    store_result(ctx.session_factory, website_id, result)
+    extraction = extract_result(result, _summariser(ctx))
+    store_result(ctx.session_factory, website_id, result, extraction)
     log.info(
         "site.crawled",
         domain=domain,
@@ -368,5 +437,7 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
         reason=result.reason,
         pages=result.pages_fetched,
         articles=len(result.articles),
+        contacts=len(extraction.contacts) if extraction else 0,
+        guidelines=bool(extraction and extraction.guidelines),
     )
     return f"{result.status.value}: {result.reason or 'ok'}"

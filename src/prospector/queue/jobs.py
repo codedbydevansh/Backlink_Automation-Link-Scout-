@@ -52,6 +52,7 @@ class WorkerContext:
     redis: Redis
     handler: SiteHandler
     contact_email: str | None = None
+    ollama_url: str | None = None
 
 
 _context: WorkerContext | None = None
@@ -78,6 +79,7 @@ def get_worker_context() -> WorkerContext:
             redis=get_redis(settings.redis_url),
             handler=load_handler(os.environ.get(HANDLER_ENV, DEFAULT_HANDLER)),
             contact_email=settings.user_agent_contact_email,
+            ollama_url=settings.ollama_url,
         )
     return _context
 
