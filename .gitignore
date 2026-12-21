@@ -1,0 +1,16 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.db
+*.sqlite
+leads*.csv
+config.yaml
+seeds.csv
+service_account*.json
+backups/
+dist/
+build/
+*.egg-info/

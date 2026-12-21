@@ -1,0 +1,69 @@
+[project]
+name = "backlink-prospector"
+version = "0.1.0"
+description = "Backlink prospecting: discover, crawl and classify guest-post sites. Data collection only - no outreach."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    "tldextract>=5.1",
+    "langdetect>=1.0.9",
+    "protego>=0.3",
+    "tenacity>=8.2",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "PyYAML>=6.0",
+    "SQLAlchemy>=2.0",
+    "alembic>=1.13",
+    "psycopg[binary]>=3.1",
+    "redis>=5.0",
+    "rq>=1.16",
+    "typer>=0.12",
+    "structlog>=24.1",
+    "sentry-sdk>=2.0",
+    "prometheus-client>=0.20",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.42"]
+sheets = ["gspread>=6.0"]
+dashboard = ["streamlit>=1.32"]
+
+[project.scripts]
+prospector = "prospector.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",
+    "ruff>=0.4",
+    "fakeredis>=2.21",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/prospector"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = [".github/modernize"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra -m 'not e2e'"
+markers = [
+    "e2e: end-to-end tests that hit real websites (excluded by default)",
+]

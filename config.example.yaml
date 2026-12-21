@@ -1,0 +1,55 @@
+# Copy to config.yaml and adjust.
+
+niches:
+  - ai services
+  - digital marketing
+  - web development
+
+footprints:
+  - "write for us"
+  - "guest post"
+  - "contribute"
+  - "submit an article"
+  - "become a contributor"
+  - "guest author guidelines"
+
+search:
+  provider: serpapi          # serpapi | dataforseo
+  results_per_query: 10
+  max_pages: 3
+  monthly_budget: 250        # max paid search requests per calendar month
+
+crawl:
+  min_delay: 2               # seconds, per domain
+  max_delay: 5
+  timeout: 20
+  max_retries: 3
+  max_pages_per_site: 25
+  sample_articles: 5
+  recrawl_after_days: 30     # skip domains crawled more recently than this
+
+classifier:
+  dofollow_threshold: 0.8
+  nofollow_threshold: 0.2
+
+# Domains never worth crawling (social networks, publishing platforms, marketplaces).
+blocklist:
+  - facebook.com
+  - twitter.com
+  - x.com
+  - linkedin.com
+  - instagram.com
+  - pinterest.com
+  - youtube.com
+  - reddit.com
+  - quora.com
+  - medium.com
+  - amazon.com
+  - ebay.com
+  - etsy.com
+  - fiverr.com
+  - upwork.com
+  - wikipedia.org
+
+seed_csv: seeds.csv          # optional; one column "domain"
+google_sheet_id: null        # optional; requires the "sheets" extra
