@@ -425,6 +425,114 @@ def review(
     typer.echo(f"\nDone: {saved} reviewed, {skipped} skipped.")
 
 
+@app.command()
+def export(
+    ctx: typer.Context,
+    niche: Annotated[str | None, typer.Option("--niche", "-n", help="Only this niche.")] = None,
+    label: Annotated[
+        str | None, typer.Option("--label", help="dofollow, nofollow, mixed or unknown.")
+    ] = None,
+    min_confidence: Annotated[
+        float | None,
+        typer.Option("--min-confidence", min=0.0, max=1.0, help="Only labels at least this sure."),
+    ] = None,
+    out: Annotated[
+        Path, typer.Option("--out", "-o", help="CSV file to write ('-' for stdout).")
+    ] = Path("leads.csv"),
+    sheet: Annotated[
+        bool, typer.Option("--sheet", help="Also replace the Leads tab of the Google Sheet.")
+    ] = False,
+) -> None:
+    """Write crawled sites as CSV leads: one row per site, contacts joined."""
+    from prospector.outputs.csv_export import to_csv_text, write_csv
+    from prospector.outputs.leads import LeadFilter, lead_rows
+    from prospector.storage.db import session_scope
+    from prospector.storage.review import LABELS
+
+    if label is not None and label not in LABELS:
+        _fail(f"Unknown label {label!r}. Use one of: {', '.join(LABELS)}")
+    app_ctx = _app_ctx(ctx)
+    try:
+        cfg = app_ctx.config
+        flt = LeadFilter(niche=niche, label=label, min_confidence=min_confidence)
+        with session_scope(_session_factory(app_ctx)) as s:
+            rows = lead_rows(s, flt)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+
+    if str(out) == "-":
+        typer.echo(to_csv_text(rows), nl=False)
+    else:
+        path = write_csv(rows, out)
+        typer.echo(f"Wrote {len(rows)} lead(s) to {path}")
+
+    if sheet:
+        from prospector.outputs.sheet_sync import sync_to_sheet
+
+        sheet_id = cfg.leads_sheet_id or cfg.google_sheet_id
+        if not sheet_id:
+            _fail("--sheet needs leads_sheet_id (or google_sheet_id) in config.yaml.")
+        try:
+            n = sync_to_sheet(
+                rows,
+                sheet_id,
+                worksheet=cfg.leads_worksheet,
+                service_account_file=app_ctx.settings.google_service_account_file,
+            )
+        except ConfigError as exc:
+            _fail(exc)
+        typer.echo(f"Synced {n} lead(s) to Google Sheet tab {cfg.leads_worksheet!r}.")
+
+
+@app.command()
+def stats(ctx: typer.Context) -> None:
+    """Counts by status, niche and label, contacts, review queue, searches, last run."""
+    from prospector.outputs.stats import collect_stats, format_stats
+    from prospector.storage.db import session_scope
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        budget = app_ctx.config.search.monthly_budget
+        with session_scope(_session_factory(app_ctx)) as s:
+            st = collect_stats(s, search_budget=budget)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    for line in format_stats(st):
+        typer.echo(line)
+
+
+@app.command()
+def dashboard(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option("--port", help="Local port.")] = 8501,
+) -> None:
+    """Open the Streamlit dashboard (counts, lead search, review queue) on localhost."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    from prospector.outputs import dashboard as dash
+
+    if importlib.util.find_spec("streamlit") is None:
+        _fail("The dashboard needs streamlit. Run: uv sync --extra dashboard")
+    app_ctx = _app_ctx(ctx)
+    try:
+        app_ctx.settings  # noqa: B018 - fail fast on a missing DATABASE_URL
+    except ConfigError as exc:
+        _fail(exc)
+    cmd = [
+        sys.executable, "-m", "streamlit", "run", dash.__file__,
+        "--server.address", "127.0.0.1", "--server.port", str(port),
+        "--browser.gatherUsageStats", "false",
+    ]  # fmt: skip
+    with _child_env(app_ctx):
+        raise typer.Exit(subprocess.call(cmd))
+
+
 def _load_seeds(app_ctx: AppContext):
     from prospector.discovery.seeds import read_seed_csv, read_seed_sheet
 

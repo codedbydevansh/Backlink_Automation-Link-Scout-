@@ -37,6 +37,7 @@ def test_example_config_loads() -> None:
     assert cfg.classifier.dofollow_threshold == 0.8
     assert "medium.com" in cfg.blocklist
     assert cfg.extraction.ollama_model == "llama3.2" and cfg.extraction.summary_sentences == 3
+    assert cfg.leads_sheet_id is None and cfg.leads_worksheet == "Leads"
 
 
 def test_config_path_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

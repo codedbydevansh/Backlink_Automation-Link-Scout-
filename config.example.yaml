@@ -65,3 +65,5 @@ blocklist:
 
 seed_csv: seeds.csv          # optional; one column "domain"
 google_sheet_id: null        # optional; requires the "sheets" extra
+leads_sheet_id: null         # `export --sheet` target; null = google_sheet_id
+leads_worksheet: Leads       # tab replaced on each sync (never the first tab)

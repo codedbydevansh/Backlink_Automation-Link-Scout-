@@ -184,6 +184,9 @@ class AppConfig(_Strict):
     blocklist: list[str] = Field(default_factory=list)
     seed_csv: Path | None = None
     google_sheet_id: str | None = None
+    # where `prospector export --sheet` writes (default: google_sheet_id, in its own tab)
+    leads_sheet_id: str | None = None
+    leads_worksheet: str = Field("Leads", min_length=1)
 
     @field_validator("niches", "footprints")
     @classmethod
