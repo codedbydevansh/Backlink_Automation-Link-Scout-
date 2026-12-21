@@ -1,0 +1,18 @@
+# Gold set for the end-to-end test: 10 sites whose link policy you checked by hand.
+#
+# One row per site, below the header:  domain,true_label,notes
+#   domain      bare domain or any URL on the site (it is normalised)
+#   true_label  dofollow | nofollow | mixed | unknown
+#   notes       optional, shown in the report
+#
+# How to check a site by hand:
+#   1. Open its "write for us" / guidelines page: does it promise or deny dofollow links?
+#   2. Open 3-5 guest posts. In the article body (not nav/footer/sidebar), inspect the
+#      links to other sites: rel="nofollow", "sponsored" or "ugc" counts as nofollow.
+#   3. >= 80% followed = dofollow, <= 20% = nofollow, in between = mixed,
+#      no guest posts and no statement = unknown.
+#
+# Pick sites that allow crawling (robots.txt, terms): a skipped site counts as a miss.
+# Lines starting with # are ignored. Example row:
+# example-marketing-blog.com,dofollow,guidelines promise one dofollow link in the bio
+domain,true_label,notes

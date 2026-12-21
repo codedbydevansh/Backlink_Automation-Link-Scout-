@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
 import fakeredis
 import pytest
 from rq.job import Job, JobStatus
@@ -233,15 +231,26 @@ def test_locked_domain_is_not_processed_twice(factory, conn, wc, handler) -> Non
 
 
 def test_scheduled_retries_are_drained(factory, conn, handler) -> None:
-    ctx = WorkerContext(make_config(intervals=[1]), factory, conn, handler)
+    ctx = WorkerContext(make_config(intervals=[30]), factory, conn, handler)
     set_worker_context(ctx)
+    slept: list[float] = []
+
+    def fast_forward(seconds: float) -> None:
+        """Instead of sleeping, make every scheduled retry due now (no wall-clock race)."""
+        slept.append(seconds)
+        for q in get_queues(conn):
+            registry = q.scheduled_job_registry
+            for job_id in registry.get_job_ids():
+                conn.zadd(registry.key, {job_id: 0})
+
     try:
         handler.script["alpha.com"] = [ConnectionError("reset")]
         plan = start_run(factory, conn, ctx.config)
         work(conn)
         assert next_scheduled_in(conn) is not None  # retry waits in the scheduled registry
-        bursts = drain(conn, lambda: work(conn), sleep=time.sleep)
+        bursts = drain(conn, lambda: work(conn), sleep=fast_forward)
         assert bursts == 2  # one finds nothing due yet, one after waiting for the retry
+        assert len(slept) == 1 and 25 < slept[0] <= 31  # waited for the 30 s retry
         assert item_states(factory, plan.run_id)["alpha.com"] == "done"
         assert next_scheduled_in(conn) is None
     finally:

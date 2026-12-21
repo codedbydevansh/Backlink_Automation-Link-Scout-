@@ -1,23 +1,316 @@
 # backlink-prospector
 
 Finds websites that accept guest posts, crawls them politely, extracts their guidelines,
-public contact details and sample articles, and classifies their link policy
-(dofollow / nofollow / mixed).
+public contact details and sample articles, and labels their link policy
+(**dofollow / nofollow / mixed / unknown**) with a confidence score. Everything is stored
+in Postgres and exported as one CSV row per site.
 
-**Scope: data collection and storage only.** It never sends email, never submits forms,
-never logs in, and never contacts site owners.
+## What it does and doesn't do
 
-> Work in progress. Full documentation arrives in phase 11.
+| It does | It never does |
+|---|---|
+| Search Google (via SerpAPI) for "write for us"-style pages in your niches | Send email or any other message |
+| Merge your own seed list (CSV or Google Sheet) | Submit forms (contact forms are only *detected*) |
+| Read robots.txt first and obey it; skip sites whose terms forbid scraping | Log in, create accounts, or solve CAPTCHAs |
+| Wait 2–5 s between requests to a site, retry a limited number of times, identify itself with a contact email | Crawl pages robots.txt disallows |
+| Extract guidelines, word-count rules, pricing, topics, public site-level contacts (with the URL each was found on) | Collect personal data beyond what a site publishes for contact |
+| Classify dofollow/nofollow from what the site says *and* what its guest posts actually do | Guess silently: uncertain sites go to a manual review queue |
 
-## Quick start (dev)
+A test (`tests/unit/test_compliance.py`) fails the build if outreach code appears
+(SMTP, form posts, logins).
+
+## How it works
+
+```
+discover ─► websites (status new) ─► run ─► Redis queue ─► workers
+                                                          │
+            robots.txt ─► homepage ─► terms check ─► guidelines / contact / about
+            ─► 3-5 guest articles (author/category pages, RSS, sitemap)
+                                                          │
+            extract (site info, guidelines, contacts, articles)
+            ─► classify link policy ─► store (one transaction per site)
+                                                          │
+            review (uncertain labels) ─► export CSV / Google Sheet ─► stats, dashboard
+```
+
+Every HTTP request and processing stage is written to `crawl_log` with its duration.
+Runs are checkpointed, so a crash or Ctrl-C loses nothing: `prospector run --resume`.
+
+## Setup
+
+Needs Python 3.11+, Postgres 16 and Redis 7 (Docker Compose provides both).
 
 ```bash
 python -m pip install uv
-uv sync
-cp .env.example .env
+uv sync                                  # add --extra browser / sheets / dashboard as needed
+cp .env.example .env                     # then fill it in, see below
 cp config.example.yaml config.yaml
-docker compose up -d        # postgres + redis
+docker compose up -d postgres redis
+uv run prospector init-db
 uv run prospector --help
-uv run pytest
+```
+
+Optional extras:
+
+| Extra | Adds | Install |
+|---|---|---|
+| `browser` | Playwright, for sites that only render with JavaScript | `uv sync --extra browser && uv run playwright install chromium` |
+| `sheets` | gspread: seed list from / export to Google Sheets | `uv sync --extra sheets` |
+| `dashboard` | Streamlit dashboard | `uv sync --extra dashboard` |
+
+Without them the matching feature is skipped with a log message; nothing breaks.
+
+### `.env` (secrets; never commit it)
+
+| Variable | Required | What it is |
+|---|---|---|
+| `DATABASE_URL` | yes | `postgresql+psycopg://user:pass@host:5432/db` (SQLite works for experiments) |
+| `REDIS_URL` | yes | `redis://localhost:6379/0` |
+| `USER_AGENT_CONTACT_EMAIL` | to crawl | Put in the User-Agent (`ProspectorBot/1.0 (+contact: you@…)`) so site owners can reach you. Crawling refuses to start without it. |
+| `SERPAPI_KEY` | for `discover` | From serpapi.com. Only needed when `search.provider: serpapi`. |
+| `OLLAMA_URL` | no | e.g. `http://localhost:11434`. If it answers, guideline summaries come from a local LLM; otherwise from key sentences. |
+| `SENTRY_DSN` | no | Error reporting (no personal data or local variables are sent). |
+| `ALERT_WEBHOOK_URL` | no | Discord or Slack webhook (https only) for run summaries and error-rate alerts. |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | no | Service-account JSON for Sheets (default `~/.config/gspread/service_account.json`). |
+| `LOG_FORMAT` / `LOG_LEVEL` | no | `json` (default) or `console`; `DEBUG`…`ERROR`. |
+
+### `config.yaml` (behaviour; validated at start-up)
+
+`config.example.yaml` documents every key. The ones you will touch most:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `niches` | 3 examples | Topics to search for, e.g. `digital marketing` |
+| `footprints` | 6 phrases | "write for us", "guest post", … combined with each niche |
+| `search.provider` | `serpapi` | `serpapi` or `dataforseo` (stub, see below) |
+| `search.results_per_query` / `max_pages` | 10 / 3 | Results per request, pages per query |
+| `search.monthly_budget` | 250 | Hard cap on paid search requests per calendar month |
+| `crawl.min_delay` / `max_delay` | 2 / 5 | Random gap (s) between requests to one site; a longer robots.txt `Crawl-delay` wins |
+| `crawl.max_pages_per_site` | 25 | Page budget per site |
+| `crawl.sample_articles` | 5 | Guest articles inspected per site |
+| `crawl.recrawl_after_days` | 30 | Discovery skips sites crawled more recently |
+| `classifier.dofollow_threshold` / `nofollow_threshold` | 0.8 / 0.2 | Observed followed-link ratio for each label |
+| `blocklist` | social, platforms, marketplaces | Domains never crawled |
+| `seed_csv` / `google_sheet_id` | `seeds.csv` / none | Your own candidate sites (one `domain` column) |
+| `schedule.run_at` | `02:00` | Daily job time (UTC) for the `scheduler` service |
+
+A mistake stops the program with the exact key and reason, e.g.
+`crawl.max_delay (1) must be >= crawl.min_delay (2)`.
+
+## CLI
+
+All commands accept `--config path/to/config.yaml` (default: `$PROSPECTOR_CONFIG` or
+`./config.yaml`). Run `prospector <command> --help` for every option.
+
+| Command | What it does |
+|---|---|
+| `prospector init-db` | Create or upgrade the schema (Alembic `upgrade head`). Safe to re-run. |
+| `prospector discover [--niche "digital marketing"] [--dry-run] [--no-seeds]` | Search for every niche × footprint (or one niche), merge seeds, drop blocklisted and recently crawled domains, store the rest as `new`. `--dry-run` prints the queries and worst-case cost and sends nothing. Queries already run this month are not paid for again. |
+| `prospector run [--workers 4] [--limit N]` | Start a run over every `new` site: one queued job per domain, processed by N local worker processes. `--workers 0` only enqueues (workers run elsewhere, e.g. Docker). |
+| `prospector run --resume [--run-id ID]` | Continue the latest (or given) unfinished run after a crash or Ctrl-C. |
+| `prospector run --abandon-previous` | Close an unfinished run, drop its queued jobs, start fresh. |
+| `prospector retry-failed [--limit N] [--workers 0]` | Move dead-lettered sites (out of retries) into a new low-priority run. |
+| `prospector worker [--burst]` | One long-lived worker; what the Docker `worker` containers run. |
+| `prospector review` | Walk the review queue (needs review, or confidence < 0.6): shows evidence, then **c**onfirm / **d**ofollow / **n**ofollow / **m**ixed / **u**nknown / **s**kip / **q**uit. |
+| `prospector review --list` | Only list the queue. Filters: `--niche`, `--label`, `--limit`. |
+| `prospector review --domain site.com --set dofollow --note "checked 3 posts"` | Non-interactive review of one site (or `--confirm` the current label). A reviewed label is never overwritten by a later crawl. |
+| `prospector export --label dofollow --min-confidence 0.7 --out leads.csv` | One row per crawled site with contacts joined. Also `--niche`; `--out -` writes to stdout; `--sheet` also replaces the `Leads` tab of the Google Sheet (never the first tab). |
+| `prospector stats` | Counts by status, niche and label; contacts; review queue; searches this month; last run. |
+| `prospector dashboard [--port 8501]` | Streamlit dashboard on localhost: counts, lead search, review queue. |
+| `prospector scheduler [--once]` | Daily job: purge old contacts → discover → queue a crawl run. `--once` runs it now and exits (for host cron or Airflow). |
+| `prospector purge-old-contacts --months 12 [--dry-run]` | Data retention: delete contact details not found again in the last N calendar months. |
+| `prospector metrics [--port 9100] [--addr 127.0.0.1]` | Prometheus `/metrics`: pages fetched, errors, sites per status, labels, queue length, dead letters, review queue. |
+| `prospector version` | Installed version. |
+
+### Typical session
+
+```bash
+uv run prospector discover --niche "digital marketing" --dry-run   # see the cost first
+uv run prospector discover --niche "digital marketing"
+uv run prospector run --workers 4
+uv run prospector stats
+uv run prospector review
+uv run prospector export --label dofollow --min-confidence 0.7 --out leads.csv
+```
+
+### Site statuses
+
+| Status | Meaning |
+|---|---|
+| `new` | Found, not crawled yet |
+| `crawled` | Crawled and classified |
+| `skipped` | Deliberately not crawled: robots.txt disallows the homepage, the terms forbid scraping (the sentence is saved as evidence), `Crawl-delay` too long, or the homepage redirects to another site |
+| `blocked` | The homepage refused us (HTTP 401, 403 or 429) |
+| `failed` | Errors after all retries; listed in the dead-letter queue for `retry-failed` |
+
+`skip_reason` always says why.
+
+## How the link label is decided
+
+1. **Stated policy**: the guidelines page is searched for dofollow/nofollow/sponsored
+   statements, with negations handled ("we do **not** offer dofollow links"). The exact
+   sentence is stored as evidence.
+2. **Observed policy**: in the sample guest articles, only external links inside the article
+   body or author bio count (navigation, sidebar, footer, share buttons and same-site links
+   are ignored). `rel` containing `nofollow`, `sponsored` or `ugc` counts as nofollow; a page
+   with `meta robots nofollow` or an `X-Robots-Tag: nofollow` header makes all links nofollow.
+   Followed ratio ≥ 0.8 → dofollow, ≤ 0.2 → nofollow, otherwise mixed.
+3. **Final label and confidence**:
+
+| Situation | Label | Confidence |
+|---|---|---|
+| Stated and observed agree, 10+ links seen | that label | 0.9 |
+| Agree, fewer than 10 links | that label | 0.7 |
+| Only observed links | observed | 0.6 |
+| Only a statement | stated | 0.4 |
+| They disagree | observed | 0.5, flagged for review |
+| Nothing to go on | unknown | 0.0 |
+| Reviewed by a person | your label | 1.0 |
+
+## Common changes
+
+### Add a niche
+
+Add it to `niches` in `config.yaml` (so the daily scheduler and a plain `discover`
+include it), preview the cost, then discover and crawl:
+
+```bash
+uv run prospector discover --niche "cyber security" --dry-run
+uv run prospector discover --niche "cyber security"
+uv run prospector run
+```
+
+`--niche` also accepts a phrase that is not in `niches`, for a one-off search. Each niche costs
+`footprints × 3 variants × max_pages` searches at most (6 × 3 × 3 = 54 with the
+defaults), counted against `monthly_budget`. Leads are tagged with their niche, so
+`export --niche "cyber security"` gives just those.
+
+To add your own candidate sites, put them in `seeds.csv` (column `domain`) or the Google
+Sheet set by `google_sheet_id`; `discover` merges them.
+
+### Switch search provider
+
+Set `search.provider` in `config.yaml`. Two names are accepted:
+
+- `serpapi`, the default and only working provider (needs `SERPAPI_KEY`).
+- `dataforseo`, a stub: discovery stops with "not implemented yet".
+
+The Google Custom Search JSON API is deliberately not supported: it is closed to new
+customers and shuts down on 1 January 2027.
+
+To add a provider:
+1. Subclass `SearchProvider` in `src/prospector/discovery/providers/` and implement
+   `async search(query, page) -> SearchPage`. Raise `RateLimitedError` (retried),
+   `AuthError` / `QuotaExceededError` (stop the run) or `SearchProviderError` (skip the
+   query).
+2. Add its name to `SearchConfig.provider` in `config.py` and build it in `make_provider()`.
+3. Put its credentials in `.env` and `Settings`.
+4. Tests with saved JSON responses under `tests/fixtures/` (mocked with `respx`). If its API
+   needs POST requests, add the file to the reviewed allow-list in `test_compliance.py`.
+
+The budget guard and the "already searched this month" cache work for any provider.
+
+## Running it in production (Docker)
+
+```bash
+cp .env.example .env && cp config.example.yaml config.yaml   # fill in
+docker compose up -d --build
+docker compose run --rm app stats
+docker compose run --rm app export --label dofollow --out /exports/leads.csv   # -> ./exports/
+```
+
+| Service | Role |
+|---|---|
+| `postgres`, `redis` | Data and queue (Redis persists jobs to disk) |
+| `migrate` | Runs `init-db` once before the others start |
+| `worker` | 4 workers by default (`WORKERS=8 docker compose up -d`) |
+| `scheduler` | Daily purge → discover → crawl run at `schedule.run_at` UTC |
+| `app` | Prometheus metrics on `127.0.0.1:9100`; also the container for one-off commands |
+| `backup` | Daily `pg_dump` at 03:30 UTC into `./backups`, verified, 14 days kept |
+
+- Ports are bound to localhost only.
+- For JavaScript rendering, build the Playwright image:
+  `PROSPECTOR_TARGET=playwright docker compose up -d --build`.
+- To reach Ollama on the host, set `OLLAMA_URL=http://host.docker.internal:11434`.
+- Restore a backup:
+  `docker compose exec -T postgres pg_restore --clean --if-exists -U prospector -d prospector < backups/prospector-<stamp>.dump`
+
+CI (`.github/workflows/ci.yml`) runs ruff, pytest on Python 3.11 and 3.13, ShellCheck and
+a Compose check on every push and PR. On `main` it also builds both images.
+
+## Tests
+
+```bash
+uv run pytest            # unit tests: no internet (respx + saved HTML fixtures, fakeredis, SQLite)
 uv run ruff check .
+```
+
+### End-to-end test with the gold set
+
+`tests/e2e/gold_set.csv` holds about 10 sites whose link policy you checked by hand. The
+file explains how to check one. Each row is `domain,true_label,notes`.
+
+```bash
+uv run pytest -m e2e -s
+```
+
+It crawls the real sites through the real queue, worker, extractors and classifier. It
+needs no Postgres or Redis: it uses a temporary SQLite database built by the migrations,
+plus fakeredis. It runs everything twice and checks that:
+
+- label accuracy is at least **90%** (a skipped site counts as a miss);
+- the second run creates **no duplicate** sites, pages, contacts, articles or policies, and
+  the export has one row per site;
+- every crawl requested **robots.txt first**, and no fetched URL is disallowed by it;
+- requests to one site started at least `crawl.min_delay` seconds apart. This is computed
+  from `crawl_log` timestamps.
+
+It needs `USER_AGENT_CONTACT_EMAIL` and takes roughly 1–2 minutes per site per run. The
+report is printed and saved to `tests/e2e/report.md`. The test is excluded from normal
+runs and CI.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `DATABASE_URL: Field required` or another config error at start-up | Create `.env` from `.env.example`. The message names the bad key. |
+| `USER_AGENT_CONTACT_EMAIL is not set; refusing to crawl` | Set it in `.env`. It is required for polite crawling. |
+| `could not connect to server` / Redis `Connection refused` | `docker compose up -d postgres redis`; check the URLs in `.env`. |
+| `Run … is not finished` | `prospector run --resume`, or `--abandon-previous` to start over. |
+| Discovery reports `budget this month: 250/250` and sends nothing | Wait for next month or raise `search.monthly_budget`. Already-run queries are cached, not re-billed. |
+| `SerpAPI rejected the API key` | Check `SERPAPI_KEY`; discovery stops instead of burning retries. |
+| Many sites `skipped` | Read `skip_reason`: robots.txt, terms or Crawl-delay. This is intended behaviour. |
+| Many sites `blocked` (401/403/429) | The site rejects bots. They are not retried around; drop them or contact the owner yourself. |
+| Pages look empty / labels `unknown` on JS-heavy sites | Install the `browser` extra (or use the Playwright image) so JS-only pages are rendered. |
+| Sites stuck in a run after a crash | `prospector run --resume` re-queues them; orphaned jobs are replaced automatically. |
+| `failed` sites | `prospector retry-failed --workers 2`; `crawl_log` has each error. |
+| Wrong label | `prospector review --domain site.com --set nofollow --note "…"`. Reviews survive re-crawls. |
+| Workers on Windows | Workers run without forking (RQ SimpleWorker); a per-job timer still enforces `queue.job_timeout`. Docker is recommended for long runs. |
+| Want readable logs | `LOG_FORMAT=console` in `.env`. |
+| `export --sheet` refuses | It never writes the first tab: set `leads_worksheet` to another tab name. |
+
+## Example output
+
+> To be filled in from the first real run (needs `SERPAPI_KEY`,
+> `USER_AGENT_CONTACT_EMAIL` and running Postgres/Redis):
+> `prospector export --min-confidence 0.6 --out - | head -4`
+
+## Project layout
+
+```
+src/prospector/
+  config.py           settings (.env) and config.yaml validation
+  domain_utils.py     domain/URL normalisation (offline public-suffix list)
+  discovery/          query builder, search providers, seeds, blocklist, budget
+  queue/              RQ jobs, run checkpoints, locks, dead-letter queue, workers
+  crawler/            fetcher, robots.txt, rate limiter, terms check, page finder, JS fallback
+  extractors/         site info, guidelines, contacts, articles, summariser
+  classifier/         stated, observed and final link policy
+  storage/            SQLAlchemy models, repositories, review queue, migrations runner
+  outputs/            leads, CSV, Google Sheet sync, stats, dashboard
+  observability/      JSON logs, metrics, Sentry, webhook alerts
+  scheduler.py        daily job
+migrations/           Alembic versions
+scripts/              backup.sh, backup-cron.sh
+tests/unit/           offline tests;  tests/e2e/  gold-set test
 ```

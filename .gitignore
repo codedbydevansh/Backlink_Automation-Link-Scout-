@@ -17,3 +17,6 @@ build/
 
 # docker compose outputs
 exports/
+
+# e2e gold-set report (local run output)
+tests/e2e/report.md
