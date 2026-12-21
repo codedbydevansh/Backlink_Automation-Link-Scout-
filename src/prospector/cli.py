@@ -230,6 +230,7 @@ def run(
     app_ctx = _app_ctx(ctx)
     try:
         cfg = app_ctx.config
+        app_ctx.require_contact_email()  # the crawler will not run without one
         factory = _session_factory(app_ctx)
         conn = _redis(app_ctx)
         if resume:
@@ -293,6 +294,7 @@ def worker(
     app_ctx = _app_ctx(ctx)
     try:
         app_ctx.config  # validate before starting  # noqa: B018
+        app_ctx.require_contact_email()
         conn = _redis(app_ctx)
     except ConfigError as exc:
         _fail(exc)

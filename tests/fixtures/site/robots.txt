@@ -1,0 +1,9 @@
+# examplesite.com robots.txt
+User-agent: *
+Disallow: /private/
+Disallow: /wp-admin/
+
+User-agent: BadBot
+Disallow: /
+
+Sitemap: https://examplesite.com/sitemap_index.xml

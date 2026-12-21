@@ -27,6 +27,8 @@ crawl:
   max_pages_per_site: 25
   sample_articles: 5
   recrawl_after_days: 30     # skip domains crawled more recently than this
+  js_fallback: true          # render JS-only pages with Playwright (uv sync --extra browser)
+  max_crawl_delay: 60        # skip sites whose robots.txt asks for a longer Crawl-delay
 
 classifier:
   dofollow_threshold: 0.8

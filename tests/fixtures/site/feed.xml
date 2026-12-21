@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>Growth Notes</title>
+  <link>https://examplesite.com/</link>
+  <item><title>Delta: analytics dashboards</title><link>https://examplesite.com/2024/07/delta-analytics-dashboards-guide/</link><pubDate>Mon, 01 Jul 2024 10:00:00 +0000</pubDate><dc:creator>Guest Author</dc:creator></item>
+  <item><title>Alpha SEO tips</title><link>https://examplesite.com/2024/06/guest-post-alpha-seo-tips/</link><pubDate>Mon, 10 Jun 2024 10:00:00 +0000</pubDate><dc:creator>Jane Guest</dc:creator></item>
+  <item><title>Epsilon: link building myths</title><link>https://examplesite.com/2024/06/epsilon-link-building-myths/</link><pubDate>Mon, 03 Jun 2024 10:00:00 +0000</pubDate><dc:creator>Priya Sharma</dc:creator></item>
+  <item><title>Old post</title><link>https://examplesite.com/2023/01/an-old-marketing-post/</link><pubDate>Mon, 02 Jan 2023 10:00:00 +0000</pubDate></item>
+</channel>
+</rss>

@@ -1,0 +1,227 @@
+"""Whole-site crawl against the fixture site (respx + fake clock)."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import select
+
+from prospector.config import AppConfig, CrawlConfig
+from prospector.crawler.pipeline import TransientCrawlError, crawl_domain, crawl_site
+from prospector.queue.jobs import WorkerContext
+from prospector.storage.db import make_session_factory, session_scope
+from prospector.storage.models import CrawlLog, SiteStatus
+from prospector.storage.repositories import Repos
+from tests.site_mock import BASE, DOMAIN, FakeClock, html, mount, read, text
+
+EMAIL = "ops@example.com"
+
+
+def make_config(**crawl) -> AppConfig:
+    return AppConfig(
+        niches=["seo"],
+        footprints=["write for us"],
+        crawl=CrawlConfig(**{"max_retries": 1, "max_pages_per_site": 25, **crawl}),
+    )
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.rows: list[tuple] = []
+
+    def __call__(self, *row) -> None:
+        self.rows.append(row)
+
+
+async def crawl(clock: FakeClock, sink: Sink | None = None, **crawl_cfg):
+    return await crawl_domain(
+        DOMAIN,
+        make_config(**crawl_cfg),
+        EMAIL,
+        log_fetch=sink or Sink(),
+        limiter=clock.limiter(),
+        sleep=clock.sleep,
+    )
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+def requested(path: str) -> bool:
+    return any(str(c.request.url) == BASE + path for c in respx.calls)
+
+
+@respx.mock
+async def test_full_site_crawl(clock) -> None:
+    mount(respx.mock, clock=clock)
+    sink = Sink()
+    res = await crawl(clock, sink)
+
+    assert res.status == SiteStatus.CRAWLED and res.reason is None
+    assert res.http_status == 200 and res.base_url == BASE
+    assert set(res.pages) == {"home", "terms", "guidelines", "contact", "about"}
+    assert res.pages["guidelines"].final_url == f"{BASE}/write-for-us/"
+    # 3 from the guest-post category, then the feed fills up to 5
+    assert res.article_source == "guest-listing"
+    assert [p.final_url for p in res.articles] == [
+        f"{BASE}/2024/06/guest-post-alpha-seo-tips/",
+        f"{BASE}/2024/06/guest-post-beta-content-strategy/",
+        f"{BASE}/2024/05/guest-post-gamma-ppc-mistakes/",
+        f"{BASE}/2024/07/delta-analytics-dashboards-guide/",
+        f"{BASE}/2024/06/epsilon-link-building-myths/",
+    ]
+    assert not requested("/private/members-area/")  # disallowed, never fetched
+    assert not requested("/sitemap_index.xml")  # not needed: feed was enough
+
+    # politeness: only GETs, robots first, every gap 2-5 s
+    assert all(c.request.method == "GET" for c in respx.calls)
+    assert str(respx.calls[0].request.url) == f"{BASE}/robots.txt"
+    times = [t for t, _ in clock.request_times]
+    gaps = [b - a for a, b in zip(times, times[1:], strict=False)]
+    assert gaps and all(2 <= g <= 5 for g in gaps), gaps
+    # every request logged
+    assert len(sink.rows) == len(respx.calls)
+    assert res.pages_fetched == len(respx.calls) - 1  # robots.txt is not a "page"
+
+
+@respx.mock
+async def test_sitemap_used_when_no_listing_or_feed(clock) -> None:
+    home = (
+        read("home.html")
+        .replace('href="/category/guest-posts/"', 'href="/blog/"')
+        .replace("https://examplesite.com/feed/", "https://examplesite.com/nofeed/")
+    )
+    mount(respx.mock, {"/": html(home)}, clock=clock)
+    res = await crawl(clock, sample_articles=3)
+    assert res.article_source == "sitemap"
+    assert res.articles[0].final_url == f"{BASE}/2024/08/newest-sitemap-only-post/"
+    assert requested("/sitemap_index.xml") and requested("/post-sitemap.xml")
+
+
+@respx.mock
+async def test_terms_forbidding_scraping_skips_site(clock) -> None:
+    mount(respx.mock, {"/terms-of-service/": html(read("terms_forbid.html"))}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.SKIPPED
+    assert "terms of service forbid" in res.reason
+    assert res.evidence.startswith("You may not use any robot, spider, scraper")
+    assert not requested("/write-for-us/") and not res.articles
+
+
+@respx.mock
+async def test_robots_disallow_all_skips_site(clock) -> None:
+    mount(respx.mock, {"/robots.txt": text("User-agent: *\nDisallow: /\n")}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.SKIPPED and "robots.txt disallows" in res.reason
+    assert [str(c.request.url) for c in respx.calls] == [f"{BASE}/robots.txt"]
+
+
+@respx.mock
+async def test_robots_disallow_for_our_bot_only(clock) -> None:
+    body = "User-agent: *\nAllow: /\n\nUser-agent: ProspectorBot\nDisallow: /\n"
+    mount(respx.mock, {"/robots.txt": text(body)}, clock=clock)
+    assert (await crawl(clock)).status == SiteStatus.SKIPPED
+
+
+@respx.mock
+async def test_disallowed_guidelines_page_is_skipped_not_site(clock) -> None:
+    body = "User-agent: *\nDisallow: /write-for-us/\n"
+    mount(respx.mock, {"/robots.txt": text(body)}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.CRAWLED
+    assert "guidelines" not in res.pages and not requested("/write-for-us/")
+
+
+@pytest.mark.parametrize(("code", "status"), [(403, SiteStatus.BLOCKED), (404, SiteStatus.FAILED)])
+@respx.mock
+async def test_homepage_errors(clock, code: int, status: SiteStatus) -> None:
+    mount(respx.mock, {"/": html("no", code)}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == status and str(code) in res.reason
+
+
+@respx.mock
+async def test_unreachable_site_is_transient(clock) -> None:
+    respx.get(url__regex=r".*").mock(side_effect=httpx.ConnectError("dns failure"))
+    with pytest.raises(TransientCrawlError):
+        await crawl(clock)
+
+
+@respx.mock
+async def test_robots_5xx_is_transient(clock) -> None:
+    mount(respx.mock, {"/robots.txt": text("err", 503)}, clock=clock)
+    with pytest.raises(TransientCrawlError, match="robots.txt"):
+        await crawl(clock)
+
+
+@respx.mock
+async def test_offsite_homepage_redirect_skips(clock) -> None:
+    mount(respx.mock, {"/": html("", 301, location="https://brand-new-name.com/")}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.SKIPPED and "brand-new-name.com" in res.reason
+
+
+@respx.mock
+async def test_huge_crawl_delay_skips(clock) -> None:
+    mount(respx.mock, {"/robots.txt": text("User-agent: *\nCrawl-delay: 600\n")}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.SKIPPED and "Crawl-delay" in res.reason
+
+
+@respx.mock
+async def test_page_cap(clock) -> None:
+    mount(respx.mock, clock=clock)
+    res = await crawl(clock, max_pages_per_site=4)
+    assert res.status == SiteStatus.CRAWLED and res.budget_exhausted
+    assert res.pages_fetched == 4
+    assert len(respx.calls) == 5  # robots + 4 pages
+
+
+# --------------------------------------------------------------- RQ handler
+
+
+@respx.mock
+def test_crawl_site_handler_stores_outcome(engine) -> None:
+    mount(respx.mock)  # real clock: config delays are 0 so the test stays fast
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        wid = Repos(s).websites.upsert(DOMAIN, status="new")
+    cfg = make_config(min_delay=0, max_delay=0, js_fallback=False)
+    ctx = WorkerContext(cfg, factory, redis=None, handler=crawl_site, contact_email=EMAIL)
+
+    outcome = crawl_site(DOMAIN, "run-x", ctx)
+    assert outcome == "crawled: ok"
+    with session_scope(factory) as s:
+        site = Repos(s).websites.get(DOMAIN)
+        assert site.status == "crawled" and site.http_status == 200
+        assert site.last_crawled is not None and site.skip_reason is None
+        logs = s.execute(select(CrawlLog).where(CrawlLog.website_id == wid)).scalars().all()
+    assert len(logs) == len(respx.calls)
+    assert {row.run_id for row in logs} == {"run-x"}
+    assert logs[0].stage == "robots" and logs[0].url == f"{BASE}/robots.txt"
+
+
+@respx.mock
+def test_crawl_site_records_skip_evidence(engine) -> None:
+    mount(respx.mock, {"/terms-of-service/": html(read("terms_forbid.html"))})
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        Repos(s).websites.upsert(DOMAIN, status="new")
+    cfg = make_config(min_delay=0, max_delay=0, js_fallback=False)
+    ctx = WorkerContext(cfg, factory, redis=None, handler=crawl_site, contact_email=EMAIL)
+    crawl_site(DOMAIN, "run-y", ctx)
+    with session_scope(factory) as s:
+        site = Repos(s).websites.get(DOMAIN)
+        assert site.status == "skipped"
+        assert "You may not use any robot, spider, scraper" in site.skip_reason
+
+
+def test_crawl_site_requires_contact_email(engine) -> None:
+    from prospector.config import ConfigError
+
+    ctx = WorkerContext(make_config(), make_session_factory(engine), None, crawl_site, None)
+    with pytest.raises(ConfigError, match="USER_AGENT_CONTACT_EMAIL"):
+        crawl_site(DOMAIN, "r", ctx)

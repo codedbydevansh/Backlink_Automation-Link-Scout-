@@ -113,6 +113,10 @@ class CrawlConfig(_Strict):
     max_pages_per_site: int = Field(25, ge=1, le=500)
     sample_articles: int = Field(5, ge=1, le=20)
     recrawl_after_days: int = Field(30, ge=0)
+    js_fallback: bool = Field(True, description="Render JS-only pages with Playwright if installed")
+    max_crawl_delay: float = Field(
+        60, ge=0, description="Skip sites whose robots.txt Crawl-delay is longer than this"
+    )
 
     @model_validator(mode="after")
     def _delays_ordered(self) -> CrawlConfig:

@@ -26,6 +26,7 @@ def env(tmp_path: Path, monkeypatch):
         yaml.safe_dump({"niches": ["seo"], "footprints": ["write for us"]}), encoding="utf-8"
     )
     monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("USER_AGENT_CONTACT_EMAIL", "ops@example.com")
     fake = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
     monkeypatch.setattr(connection, "get_redis", lambda url: fake)
     return fake
@@ -48,6 +49,13 @@ def test_run_enqueue_only_then_resume(env) -> None:
     result = _invoke("run", "--resume", "--workers", "0")
     assert result.exit_code == 0, result.output
     assert "Resuming run" in result.output and "2 already in the queue" in result.output
+
+
+def test_run_requires_contact_email(env, monkeypatch) -> None:
+    monkeypatch.delenv("USER_AGENT_CONTACT_EMAIL")
+    result = _invoke("run", "--workers", "0")
+    assert result.exit_code == 2
+    assert "USER_AGENT_CONTACT_EMAIL" in result.output
 
 
 def test_retry_failed_empty(env) -> None:
