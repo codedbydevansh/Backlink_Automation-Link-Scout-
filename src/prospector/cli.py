@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import uuid
 from collections.abc import Iterator
@@ -59,7 +60,16 @@ def main(
     ] = None,
 ) -> None:
     """Backlink prospector CLI."""
+    from prospector.observability.logging import configure_logging
+    from prospector.observability.sentry import init_from_settings
+
+    configure_logging()  # env defaults first, so even settings errors are logged as JSON
     ctx.obj = AppContext(config_path=config)
+    # commands that need settings report a missing/invalid .env themselves
+    with contextlib.suppress(ConfigError):
+        settings = ctx.obj.settings
+        configure_logging(settings.log_format, settings.log_level)  # .env values
+        init_from_settings(settings)
 
 
 @app.command()
@@ -126,8 +136,11 @@ def discover(
             service = DiscoveryService(cfg, factory, provider, run_id=uuid.uuid4().hex)
             return await service.run(niche=niche, seeds=seed_list)
 
+    from prospector.observability.logging import log_context
+
     try:
-        report = asyncio.run(_run())
+        with log_context(run_id=f"discover-{uuid.uuid4().hex[:8]}"):
+            report = asyncio.run(_run())
     except FatalProviderError as exc:
         _fail(exc)
     except (OperationalError, ProgrammingError) as exc:
@@ -531,6 +544,27 @@ def dashboard(
     ]  # fmt: skip
     with _child_env(app_ctx):
         raise typer.Exit(subprocess.call(cmd))
+
+
+@app.command()
+def metrics(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option("--port", help="Port for /metrics.")] = 9100,
+    addr: Annotated[
+        str, typer.Option("--addr", help="Bind address (0.0.0.0 inside Docker).")
+    ] = "127.0.0.1",
+) -> None:
+    """Serve Prometheus metrics (pages, errors, sites per status, queue length)."""
+    from prospector.observability.metrics import make_registry, serve
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        factory = _session_factory(app_ctx)
+        conn = _redis(app_ctx)
+    except ConfigError as exc:
+        _fail(exc)
+    typer.echo(f"Serving metrics on http://{addr}:{port}/metrics (Ctrl+C to stop)")
+    serve(make_registry(factory, conn), port, addr)
 
 
 def _load_seeds(app_ctx: AppContext):

@@ -75,6 +75,23 @@ class RunRepo:
             self.mark_finished(run_id, now)
         return True
 
+    def close_if_done(self, run_id: str, now: datetime | None = None) -> bool:
+        """Like finish_if_done, but True only for the caller that actually closed the run
+        (an atomic running -> finished update), so "run finished" fires exactly once."""
+        remaining = self.s.execute(
+            select(func.count())
+            .select_from(RunItem)
+            .where(RunItem.run_id == run_id, RunItem.state.in_(UNFINISHED_STATES))
+        ).scalar_one()
+        if remaining:
+            return False
+        result = self.s.execute(
+            update(CrawlRun)
+            .where(CrawlRun.run_id == run_id, CrawlRun.status == RunStatus.RUNNING.value)
+            .values(status=RunStatus.FINISHED.value, finished_at=now or utcnow())
+        )
+        return result.rowcount == 1
+
     # --------------------------------------------------------------- items
 
     def add_items(self, run_id: str, website_ids: Iterable[int]) -> int:

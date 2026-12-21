@@ -38,6 +38,7 @@ def test_example_config_loads() -> None:
     assert "medium.com" in cfg.blocklist
     assert cfg.extraction.ollama_model == "llama3.2" and cfg.extraction.summary_sentences == 3
     assert cfg.leads_sheet_id is None and cfg.leads_worksheet == "Leads"
+    assert cfg.alerts.on_run_finish and cfg.alerts.error_rate_threshold == 0.3
 
 
 def test_config_path_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,6 +82,8 @@ def test_non_mapping_yaml(tmp_path: Path) -> None:
         (lambda d: d.update(blocklist=["not a domain"]), "invalid blocklist entry"),
         (lambda d: d["extraction"].update(summary_sentences=0), "extraction.summary_sentences"),
         (lambda d: d["extraction"].update(ollama_model=""), "extraction.ollama_model"),
+        (lambda d: d["alerts"].update(error_rate_threshold=1.5), "alerts.error_rate_threshold"),
+        (lambda d: d["alerts"].update(min_items=0), "alerts.min_items"),
     ],
 )
 def test_invalid_config_values(tmp_path: Path, mutate, message: str) -> None:
@@ -129,6 +132,16 @@ def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "secret-key" not in repr(s)
     assert s.sentry_dsn is None
     assert s.redis_url == "redis://localhost:6379/0"
+
+
+def test_log_settings_from_dotenv(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        "DATABASE_URL=sqlite:///x.db\nLOG_FORMAT=console\nLOG_LEVEL=DEBUG\n", encoding="utf-8"
+    )
+    s = load_settings(_env_file=tmp_path / ".env")
+    assert (s.log_format, s.log_level) == ("console", "DEBUG")
+    with pytest.raises(ConfigError, match="log_format"):
+        load_settings(log_format="xml")
 
 
 def test_settings_from_dotenv(tmp_path: Path) -> None:

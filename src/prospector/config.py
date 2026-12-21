@@ -52,6 +52,8 @@ class Settings(BaseSettings):
 
     database_url: str
     redis_url: str = "redis://localhost:6379/0"
+    log_format: Literal["json", "console"] = "json"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     serpapi_key: SecretStr | None = None
     sentry_dsn: SecretStr | None = None
     alert_webhook_url: SecretStr | None = None
@@ -148,6 +150,16 @@ class ExtractionConfig(_Strict):
     summary_sentences: int = Field(3, ge=1, le=10)
 
 
+class AlertsConfig(_Strict):
+    """Webhook alerts (ALERT_WEBHOOK_URL in .env, Discord or Slack)."""
+
+    on_run_finish: bool = True
+    error_rate_threshold: float | None = Field(
+        0.3, gt=0, le=1, description="Alert when dead/finished sites reach this share"
+    )
+    min_items: int = Field(10, ge=1, description="Finished sites before the rate is judged")
+
+
 class QueueConfig(_Strict):
     """Worker queue tuning. Retry count is ``crawl.max_retries``."""
 
@@ -180,6 +192,7 @@ class AppConfig(_Strict):
     crawl: CrawlConfig = CrawlConfig()
     classifier: ClassifierConfig = ClassifierConfig()
     extraction: ExtractionConfig = ExtractionConfig()
+    alerts: AlertsConfig = AlertsConfig()
     queue: QueueConfig = QueueConfig()
     blocklist: list[str] = Field(default_factory=list)
     seed_csv: Path | None = None

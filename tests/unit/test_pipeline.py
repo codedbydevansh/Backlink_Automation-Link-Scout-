@@ -199,7 +199,12 @@ def test_crawl_site_handler_stores_outcome(engine) -> None:
         assert site.status == "crawled" and site.http_status == 200
         assert site.last_crawled is not None and site.skip_reason is None
         logs = s.execute(select(CrawlLog).where(CrawlLog.website_id == wid)).scalars().all()
-    assert len(logs) == len(respx.calls)
+    fetches = [row for row in logs if row.stage not in ("extract", "classify", "store")]
+    assert len(fetches) == len(respx.calls)  # one row per HTTP request
+    # ... plus one row per processing stage, with timing
+    stages = [(row.stage, row.status) for row in logs[len(fetches) :]]
+    assert stages == [("extract", "ok"), ("classify", "ok"), ("store", "ok")]
+    assert all(row.duration_ms is not None for row in logs)
     assert {row.run_id for row in logs} == {"run-x"}
     assert logs[0].stage == "robots" and logs[0].url == f"{BASE}/robots.txt"
 

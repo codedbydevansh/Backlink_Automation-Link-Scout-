@@ -7,6 +7,7 @@ crash or timeout in one site cannot take the worker down. Windows has no ``fork`
 
 from __future__ import annotations
 
+import contextlib
 import multiprocessing
 import os
 import time
@@ -36,6 +37,16 @@ def make_worker(conn: Redis, *, simple: bool | None = None) -> Worker:
 
 def worker_main(redis_url: str, burst: bool) -> None:
     """Entry point of one worker process."""
+    from prospector.observability.logging import configure_logging
+    from prospector.observability.sentry import init_from_settings
+
+    configure_logging()  # before RQ starts, so its loggers use our JSON handler
+    from prospector.config import ConfigError, load_settings
+
+    with contextlib.suppress(ConfigError):  # settings errors surface on the first job
+        settings = load_settings()
+        configure_logging(settings.log_format, settings.log_level)
+        init_from_settings(settings)
     conn = get_redis(redis_url)
     make_worker(conn).work(burst=burst, with_scheduler=True, logging_level="WARNING")
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -25,13 +26,15 @@ from rq import get_current_job
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospector.config import AppConfig, load_config, load_settings
+from prospector.observability import alerts
+from prospector.observability.logging import log_context
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.connection import get_redis
 from prospector.queue.dlq import DeadLetterRepo
 from prospector.queue.locks import DomainLock
 from prospector.storage.db import make_engine, make_session_factory, session_scope
 from prospector.storage.models import ItemState
-from prospector.storage.repositories import WebsiteRepo
+from prospector.storage.repositories import CrawlLogRepo, WebsiteRepo
 
 log = structlog.get_logger(__name__)
 
@@ -53,6 +56,7 @@ class WorkerContext:
     handler: SiteHandler
     contact_email: str | None = None
     ollama_url: str | None = None
+    alert_webhook_url: str | None = None
 
 
 _context: WorkerContext | None = None
@@ -80,6 +84,11 @@ def get_worker_context() -> WorkerContext:
             handler=load_handler(os.environ.get(HANDLER_ENV, DEFAULT_HANDLER)),
             contact_email=settings.user_agent_contact_email,
             ollama_url=settings.ollama_url,
+            alert_webhook_url=(
+                settings.alert_webhook_url.get_secret_value()
+                if settings.alert_webhook_url
+                else None
+            ),
         )
     return _context
 
@@ -92,20 +101,55 @@ def _website_id(wc: WorkerContext, domain: str) -> int:
         return site.id
 
 
+def _job_log(wc: WorkerContext, website_id: int | None, run_id: str, status: str,
+             error: str | None = None, started: float | None = None) -> None:  # fmt: skip
+    """A crawl_log row for the job stage (outcome + total time of the attempt)."""
+    try:
+        duration = int((time.monotonic() - started) * 1000) if started is not None else None
+        with session_scope(wc.session_factory) as s:
+            CrawlLogRepo(s).add(
+                stage="job", status=status, website_id=website_id, run_id=run_id,
+                error=error[:2000] if error else None, duration_ms=duration,
+            )  # fmt: skip
+    except Exception:  # pragma: no cover - logging must never break the job
+        log.exception("job.crawl_log_failed")
+
+
+def _after_item(wc: WorkerContext, run_id: str, *, dead: bool) -> None:
+    """Close the run if this was its last site; send alerts. Never raises."""
+    try:
+        with session_scope(wc.session_factory) as s:
+            closed = RunRepo(s).close_if_done(run_id)
+        url, cfg = wc.alert_webhook_url, wc.config.alerts
+        with session_scope(wc.session_factory) as s:
+            if dead:
+                alerts.check_error_rate(s, run_id, url, cfg, wc.redis)
+            if closed:
+                log.info("run.finished", **alerts.run_stats(s, run_id)["states"])
+                alerts.notify_run_finished(s, run_id, url, cfg)
+    except Exception:  # pragma: no cover - defensive
+        log.exception("run.after_item_failed")
+
+
 def process_domain(domain: str, run_id: str) -> str:
-    wc = get_worker_context()
     job = get_current_job()
-    bound = log.bind(domain=domain, run_id=run_id, job_id=job.id if job else None)
+    with log_context(run_id=run_id, domain=domain, job_id=job.id if job else None):
+        return _process_domain(domain, run_id, job)
+
+
+def _process_domain(domain: str, run_id: str, job) -> str:
+    wc = get_worker_context()
+    started = time.monotonic()
 
     lock = DomainLock(wc.redis, domain, wc.config.queue.lock_ttl)
     if not lock.acquire():
-        bound.warning("job.locked", reason="another worker holds this domain")
+        log.warning("job.locked", reason="another worker holds this domain")
         return "locked"
     try:
         try:
             website_id = _website_id(wc, domain)
         except PermanentError as exc:
-            bound.error("job.dead", error=str(exc))
+            log.error("job.dead", error=str(exc))
             return "dead"
         with session_scope(wc.session_factory) as s:
             RunRepo(s).set_item_state(run_id, website_id, ItemState.RUNNING, bump_attempt=True)
@@ -116,15 +160,16 @@ def process_domain(domain: str, run_id: str) -> str:
             retry_count = int(job.meta.get("retry_count", 0)) if job else 0
             with session_scope(wc.session_factory) as s:
                 DeadLetterRepo(s).add(website_id, run_id, f"PermanentError: {exc}", retry_count)
-                RunRepo(s).finish_if_done(run_id)
-            bound.error("job.dead", error=str(exc))
+            _job_log(wc, website_id, run_id, "error", f"PermanentError: {exc}", started)
+            log.error("job.dead", error=str(exc))
+            _after_item(wc, run_id, dead=True)
             return "dead"
 
         with session_scope(wc.session_factory) as s:
-            runs = RunRepo(s)
-            runs.set_item_state(run_id, website_id, ItemState.DONE)
-            runs.finish_if_done(run_id)
-        bound.info("job.done", result=result)
+            RunRepo(s).set_item_state(run_id, website_id, ItemState.DONE)
+        _job_log(wc, website_id, run_id, "ok", started=started)
+        log.info("job.done", result=result, duration_ms=int((time.monotonic() - started) * 1000))
+        _after_item(wc, run_id, dead=False)
         return str(result) if result is not None else "done"
     finally:
         lock.release()
@@ -141,18 +186,22 @@ def on_job_failure(job, connection, exc_type, exc_value, traceback) -> None:
         job.meta["last_error"] = error
         job.save_meta()
 
-        with session_scope(wc.session_factory) as s:
+        with log_context(run_id=run_id, domain=domain), session_scope(wc.session_factory) as s:
             site = WebsiteRepo(s).get(domain)
             if site is None:
                 return
-            if job.should_retry:
-                RunRepo(s).set_item_state(run_id, site.id, ItemState.RETRYING, error=error)
-                log.warning(
-                    "job.retry", domain=domain, run_id=run_id, retry_count=retry_count, error=error
-                )
+            website_id = site.id
+            final = not job.should_retry
+            if final:
+                DeadLetterRepo(s).add(website_id, run_id, error, retry_count)
             else:
-                DeadLetterRepo(s).add(site.id, run_id, error, retry_count)
-                RunRepo(s).finish_if_done(run_id)
-                log.error("job.dead", domain=domain, run_id=run_id, error=error)
+                RunRepo(s).set_item_state(run_id, website_id, ItemState.RETRYING, error=error)
+        with log_context(run_id=run_id, domain=domain):
+            _job_log(wc, website_id, run_id, "error" if final else "retrying", error)
+            if final:
+                log.error("job.dead", error=error, retry_count=retry_count)
+                _after_item(wc, run_id, dead=True)
+            else:
+                log.warning("job.retry", retry_count=retry_count, error=error)
     except Exception:  # pragma: no cover - defensive
         log.exception("job.failure_callback_error", job_id=getattr(job, "id", None))

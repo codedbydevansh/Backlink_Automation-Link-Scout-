@@ -17,7 +17,9 @@ Network trouble raises :class:`TransientCrawlError` so the queue retries the sit
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -307,16 +309,34 @@ async def crawl_domain(
         return await SiteCrawler(domain, config, fetcher).crawl()
 
 
+@contextmanager
+def logged_stage(log_fetch: FetchLog | None, stage: str, url: str | None = None):
+    """Write one crawl_log row for a non-fetch stage: ok/error and how long it took."""
+    started = time.monotonic()
+    try:
+        yield
+    except Exception as exc:
+        if log_fetch is not None:
+            ms = int((time.monotonic() - started) * 1000)
+            log_fetch(stage, url, "error", None, f"{type(exc).__name__}: {exc}"[:2000], ms)
+        raise
+    if log_fetch is not None:
+        log_fetch(stage, url, "ok", None, None, int((time.monotonic() - started) * 1000))
+
+
 def extract_result(
     result: SiteCrawlResult,
     summariser: Summariser | None = None,
     classifier_config: ClassifierConfig | None = None,
+    log_fetch: FetchLog | None = None,
 ) -> SiteExtraction | None:
     """Extract and classify a successfully crawled site (skipped/blocked sites get none)."""
     if result.status != SiteStatus.CRAWLED or "home" not in result.pages:
         return None
-    extraction = extract_site(result.domain, result.pages, result.articles, summariser)
-    extraction.classification = classify_site(extraction, classifier_config)
+    with logged_stage(log_fetch, "extract", result.base_url):
+        extraction = extract_site(result.domain, result.pages, result.articles, summariser)
+    with logged_stage(log_fetch, "classify", result.base_url):
+        extraction.classification = classify_site(extraction, classifier_config)
     return extraction
 
 
@@ -426,21 +446,15 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     if ctx.config.crawl.js_fallback and PlaywrightRenderer.available():
         renderer = PlaywrightRenderer(build_user_agent(ctx.contact_email), ctx.config.crawl.timeout)
 
+    db_log = _db_logger(ctx.session_factory, website_id, run_id)
     result = asyncio.run(
-        crawl_domain(
-            domain,
-            ctx.config,
-            ctx.contact_email,
-            log_fetch=_db_logger(ctx.session_factory, website_id, run_id),
-            renderer=renderer,
-        )
+        crawl_domain(domain, ctx.config, ctx.contact_email, log_fetch=db_log, renderer=renderer)
     )
-    extraction = extract_result(result, _summariser(ctx), ctx.config.classifier)
-    store_result(ctx.session_factory, website_id, result, extraction)
+    extraction = extract_result(result, _summariser(ctx), ctx.config.classifier, db_log)
+    with logged_stage(db_log, "store", result.base_url):
+        store_result(ctx.session_factory, website_id, result, extraction)
     log.info(
         "site.crawled",
-        domain=domain,
-        run_id=run_id,
         status=result.status.value,
         reason=result.reason,
         pages=result.pages_fetched,

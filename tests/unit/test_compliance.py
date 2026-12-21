@@ -24,10 +24,21 @@ FORBIDDEN_PATTERNS = {
 }
 
 # path relative to src/prospector -> reason. Keep this list tiny and reviewed.
-ALLOWED_WRITE_CALLS: dict[str, str] = {
+# path relative to src/prospector -> (reason, guard). Each file may hold exactly one write
+# call, and the guard text must appear in it, proving where the POST can go.
+ALLOWED_WRITE_CALLS: dict[str, tuple[str, str]] = {
     # Ollama's /api/generate only accepts POST. The URL is the operator's own OLLAMA_URL
     # from .env (a local LLM server), never a crawled site; see test_extractors_summary.
-    "extractors/summariser.py": "local Ollama summary API (POST /api/generate)",
+    "extractors/summariser.py": (
+        "local Ollama summary API (POST /api/generate)",
+        'f"{self.base_url}/api/generate"',
+    ),
+    # Run alerts to the operator's own Discord/Slack webhook (ALERT_WEBHOOK_URL). Any
+    # other host is refused before the POST; see test_observability.
+    "observability/alerts.py": (
+        "operator's Discord/Slack webhook alerts",
+        "kind = webhook_kind(url)",
+    ),
 }
 
 
@@ -57,14 +68,18 @@ def test_source_tree_exists() -> None:
 
 
 def test_allowed_write_calls_are_minimal() -> None:
-    """Allow-listed files may only POST to Ollama's /api/generate, nothing else."""
+    """Each allow-listed file holds exactly one write call, behind its guard."""
     http = FORBIDDEN_PATTERNS["HTTP write method"]
-    for rel in ALLOWED_WRITE_CALLS:
+    for rel, (_reason, guard) in ALLOWED_WRITE_CALLS.items():
         text = (SRC / rel).read_text(encoding="utf-8")
         matches = list(http.finditer(text))
         assert len(matches) == 1, f"{rel}: expected exactly one write call"
-        line = text[matches[0].start() : text.index("\n", matches[0].start() + 200)]
-        assert "/api/generate" in line, f"{rel}: write call must target /api/generate"
+        assert guard in text, f"{rel}: guard {guard!r} missing"
+        if "api/generate" in guard:  # the URL is built right in the call
+            call = text[matches[0].start() : matches[0].start() + 200]
+            assert "/api/generate" in call
+        else:  # the guard runs before the call
+            assert text.index(guard) < matches[0].start(), f"{rel}: guard after the call"
 
 
 def test_no_outreach_capabilities() -> None:
