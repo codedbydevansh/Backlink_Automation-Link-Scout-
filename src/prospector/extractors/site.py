@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from prospector.classifier.final import Classification
 from prospector.crawler.fetcher import FetchedPage
 from prospector.extractors.articles import ArticleData, extract_article
 from prospector.extractors.contacts import FoundContact, extract_contacts
@@ -20,6 +21,7 @@ class SiteExtraction:
     guidelines: Guidelines | None = None
     contacts: list[FoundContact] = field(default_factory=list)
     articles: list[ArticleData] = field(default_factory=list)
+    classification: Classification | None = None  # filled in by the pipeline
 
 
 def extract_site(

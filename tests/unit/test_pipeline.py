@@ -274,6 +274,17 @@ def test_crawl_site_stores_extracted_data(engine) -> None:
             "https://guest-author-site.com/": ("body", []),
         }
 
+        # 5 articles x (moz + guest-author followed, ahrefs nofollow) = 10/15 dofollow
+        policy = repos.link_policies.get(wid)
+        assert policy.stated_policy == "dofollow"
+        assert policy.stated_evidence == (
+            "We allow one dofollow link to your website in the author bio."
+        )
+        assert (policy.observed_dofollow, policy.observed_nofollow) == (10, 5)
+        assert policy.observed_ratio == pytest.approx(2 / 3)
+        assert policy.final_label == "mixed"  # observed wins over stated
+        assert policy.confidence == 0.5 and policy.needs_review is True
+
 
 @respx.mock
 def test_skipped_site_gets_no_extraction(engine) -> None:

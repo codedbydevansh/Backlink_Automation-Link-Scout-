@@ -103,10 +103,17 @@ class ArticleData:
         return self.meta_nofollow or self.header_nofollow
 
     def counts(self, zones: set[str] | None = None) -> tuple[int, int, int]:
-        """(outbound, dofollow, nofollow), page-level nofollow applied."""
-        links = [lk for lk in self.links if zones is None or lk.zone in zones]
-        nofollow = len(links) if self.page_nofollow else sum(lk.nofollow for lk in links)
-        return len(links), len(links) - nofollow, nofollow
+        """(outbound, dofollow, nofollow) over unique URLs, page-level nofollow applied.
+
+        A URL linked twice counts once; it is followed if any of its links is.
+        """
+        followed: dict[str, bool] = {}
+        for lk in self.links:
+            if zones is None or lk.zone in zones:
+                followed[lk.url] = followed.get(lk.url, False) or not lk.nofollow
+        total = len(followed)
+        dofollow = 0 if self.page_nofollow else sum(followed.values())
+        return total, dofollow, total - dofollow
 
 
 # ---------------------------------------------------------------------- dates

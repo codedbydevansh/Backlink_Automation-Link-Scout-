@@ -24,7 +24,8 @@ from typing import Any
 import httpx
 import structlog
 
-from prospector.config import AppConfig, ConfigError
+from prospector.classifier import classify_site
+from prospector.config import AppConfig, ClassifierConfig, ConfigError
 from prospector.crawler.fetcher import (
     FetchedPage,
     Fetcher,
@@ -307,12 +308,16 @@ async def crawl_domain(
 
 
 def extract_result(
-    result: SiteCrawlResult, summariser: Summariser | None = None
+    result: SiteCrawlResult,
+    summariser: Summariser | None = None,
+    classifier_config: ClassifierConfig | None = None,
 ) -> SiteExtraction | None:
-    """Extract data from a successfully crawled site (skipped/blocked sites get none)."""
+    """Extract and classify a successfully crawled site (skipped/blocked sites get none)."""
     if result.status != SiteStatus.CRAWLED or "home" not in result.pages:
         return None
-    return extract_site(result.domain, result.pages, result.articles, summariser)
+    extraction = extract_site(result.domain, result.pages, result.articles, summariser)
+    extraction.classification = classify_site(extraction, classifier_config)
+    return extraction
 
 
 def store_result(
@@ -365,6 +370,8 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             nofollow_links=nofollow,
             links=[link.as_dict() for link in article.links],
         )
+    if (c := ex.classification) is not None:
+        repos.link_policies.upsert(website_id, **c.as_policy_fields())
 
 
 def _db_logger(factory, website_id: int, run_id: str) -> FetchLog:
@@ -427,7 +434,7 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
             renderer=renderer,
         )
     )
-    extraction = extract_result(result, _summariser(ctx))
+    extraction = extract_result(result, _summariser(ctx), ctx.config.classifier)
     store_result(ctx.session_factory, website_id, result, extraction)
     log.info(
         "site.crawled",
@@ -439,5 +446,6 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
         articles=len(result.articles),
         contacts=len(extraction.contacts) if extraction else 0,
         guidelines=bool(extraction and extraction.guidelines),
+        label=extraction.classification.label.value if extraction else None,
     )
     return f"{result.status.value}: {result.reason or 'ok'}"
