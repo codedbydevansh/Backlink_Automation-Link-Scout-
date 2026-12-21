@@ -303,6 +303,128 @@ def worker(
         worker_main(app_ctx.settings.redis_url, burst)
 
 
+_ACTIONS = {
+    "c": "confirm",
+    "d": "dofollow",
+    "n": "nofollow",
+    "m": "mixed",
+    "u": "unknown",
+    "s": "skip",
+    "q": "quit",
+}
+_ACTION_PROMPT = "[c]onfirm / set [d]ofollow, [n]ofollow, [m]ixed, [u]nknown / [s]kip / [q]uit"
+
+
+def _review_one(factory, item) -> str:
+    """Show one site and apply the decision. Returns "saved", "skip" or "quit"."""
+    from prospector.storage.db import session_scope
+    from prospector.storage.review import format_item
+
+    typer.echo("")
+    for line in format_item(item):
+        typer.echo(line)
+    while True:
+        choice = typer.prompt(_ACTION_PROMPT, default="s").strip().lower()[:1]
+        if choice in _ACTIONS:
+            break
+        typer.secho("Please type one of c, d, n, m, u, s, q.", fg=typer.colors.YELLOW)
+    action = _ACTIONS[choice]
+    if action in ("quit", "skip"):
+        return action
+    label = item.policy.final_label if action == "confirm" else action
+    note = typer.prompt("Note (optional)", default="", show_default=False)
+    with session_scope(factory) as s:
+        from prospector.storage.repositories import Repos
+
+        Repos(s).link_policies.apply_review(item.website.id, label, note)
+    typer.secho(f"  saved: {item.domain} -> {label}", fg=typer.colors.GREEN)
+    return "saved"
+
+
+@app.command()
+def review(
+    ctx: typer.Context,
+    list_only: Annotated[
+        bool, typer.Option("--list", help="Only list the queue; change nothing.")
+    ] = False,
+    limit: Annotated[int | None, typer.Option("--limit", min=1, help="At most N sites.")] = None,
+    niche: Annotated[str | None, typer.Option("--niche", "-n", help="Only this niche.")] = None,
+    label: Annotated[
+        str | None, typer.Option("--label", help="Only sites with this current label.")
+    ] = None,
+    domain: Annotated[
+        str | None,
+        typer.Option("--domain", "-d", help="Review this site, even if it is not queued."),
+    ] = None,
+    set_label: Annotated[
+        str | None,
+        typer.Option("--set", help="With --domain: set this label without prompting."),
+    ] = None,
+    confirm: Annotated[
+        bool, typer.Option("--confirm", help="With --domain: confirm the current label.")
+    ] = False,
+    note: Annotated[str | None, typer.Option("--note", help="Review note to save.")] = None,
+) -> None:
+    """Check uncertain link labels: shows the evidence, then confirm or override.
+
+    Queue: sites flagged needs_review or with confidence < 0.6 that nobody reviewed yet.
+    """
+    from prospector.storage.db import session_scope
+    from prospector.storage.repositories import Repos
+    from prospector.storage.review import LABELS, queue_size, review_item, review_queue
+
+    for value in (label, set_label):
+        if value is not None and value not in LABELS:
+            _fail(f"Unknown label {value!r}. Use one of: {', '.join(LABELS)}")
+    if (set_label or confirm) and not domain:
+        _fail("--set and --confirm need --domain.")
+    if set_label and confirm:
+        _fail("Use either --set or --confirm, not both.")
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        factory = _session_factory(app_ctx)
+        with session_scope(factory) as s:
+            if domain:
+                items = [review_item(s, domain)]
+                if items[0] is None:
+                    _fail(f"{domain} has no link classification yet (crawl it first).")
+            else:
+                total = queue_size(s, niche=niche, label=label)
+                items = review_queue(s, limit=limit, niche=niche, label=label)
+            s.expunge_all()  # keep the loaded rows usable after the session closes
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+
+    if domain and (set_label or confirm):
+        item = items[0]
+        new_label = set_label or item.policy.final_label
+        with session_scope(factory) as s:
+            Repos(s).link_policies.apply_review(item.website.id, new_label, note)
+        typer.echo(f"{item.domain}: {item.policy.final_label} -> {new_label} (reviewed)")
+        return
+
+    if not domain:
+        typer.echo(f"{total} site(s) in the review queue.")
+    if list_only:
+        for item in items:
+            p = item.policy
+            typer.echo(f"  {item.domain:40} {p.final_label:9} {p.confidence:.2f}  {item.why()}")
+        return
+
+    saved = skipped = 0
+    for i, item in enumerate(items, 1):
+        typer.echo(f"\n[{i}/{len(items)}]")
+        outcome = _review_one(factory, item)
+        if outcome == "quit":
+            break
+        saved += outcome == "saved"
+        skipped += outcome == "skip"
+    typer.echo(f"\nDone: {saved} reviewed, {skipped} skipped.")
+
+
 def _load_seeds(app_ctx: AppContext):
     from prospector.discovery.seeds import read_seed_csv, read_seed_sheet
 

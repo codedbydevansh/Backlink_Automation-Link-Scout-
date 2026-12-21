@@ -1,0 +1,146 @@
+"""Manual review queue: sites whose link label a human should check.
+
+A site is in the queue when its link policy has ``needs_review`` (stated and observed
+disagree) or ``confidence < REVIEW_CONFIDENCE``, and nobody has reviewed it yet.
+Flagged sites come first, then the least certain.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from prospector.storage.models import (
+    FinalLabel,
+    GuestPostPage,
+    LinkPolicy,
+    SampleArticle,
+    SiteStatus,
+    Website,
+)
+from prospector.storage.repositories import Repos
+
+REVIEW_CONFIDENCE = 0.6
+LABELS = [label.value for label in FinalLabel]
+
+
+@dataclass
+class ReviewItem:
+    website: Website
+    policy: LinkPolicy
+    guidelines: list[GuestPostPage] = field(default_factory=list)
+    articles: list[SampleArticle] = field(default_factory=list)
+
+    @property
+    def domain(self) -> str:
+        return self.website.domain
+
+    def why(self) -> str:
+        p = self.policy
+        if p.needs_review:
+            return f"stated {p.stated_policy} disagrees with observed {p.final_label}"
+        if p.observed_ratio is None and p.stated_policy == "not_mentioned":
+            return "no link evidence found"
+        if p.observed_ratio is None:
+            return "stated policy only, no links observed"
+        return f"low confidence ({p.confidence:.2f})"
+
+
+def _queue_filter():
+    return and_(
+        LinkPolicy.reviewed_at.is_(None),
+        or_(LinkPolicy.needs_review.is_(True), LinkPolicy.confidence < REVIEW_CONFIDENCE),
+        Website.status == SiteStatus.CRAWLED.value,
+    )
+
+
+def _queue_stmt(niche: str | None, label: str | None) -> Select:
+    stmt = select(Website, LinkPolicy).join(LinkPolicy, LinkPolicy.website_id == Website.id)
+    stmt = stmt.where(_queue_filter())
+    if niche:
+        stmt = stmt.where(func.lower(Website.niche) == niche.strip().lower())
+    if label:
+        stmt = stmt.where(LinkPolicy.final_label == label)
+    return stmt
+
+
+def review_queue(
+    session: Session,
+    *,
+    limit: int | None = None,
+    niche: str | None = None,
+    label: str | None = None,
+) -> list[ReviewItem]:
+    stmt = _queue_stmt(niche, label).order_by(
+        LinkPolicy.needs_review.desc(), LinkPolicy.confidence.asc(), Website.domain
+    )
+    if limit:
+        stmt = stmt.limit(limit)
+    repos = Repos(session)
+    return [
+        ReviewItem(
+            website,
+            policy,
+            repos.guest_post_pages.for_site(website.id),
+            sorted(repos.sample_articles.for_site(website.id), key=lambda a: a.url),
+        )
+        for website, policy in session.execute(stmt).all()
+    ]
+
+
+def queue_size(session: Session, *, niche: str | None = None, label: str | None = None) -> int:
+    stmt = select(func.count()).select_from(_queue_stmt(niche, label).subquery())
+    return session.execute(stmt).scalar_one()
+
+
+def review_item(session: Session, domain: str) -> ReviewItem | None:
+    """Any crawled site with a link policy, queued or not (to re-review on purpose)."""
+    repos = Repos(session)
+    website = repos.websites.get(domain)
+    if website is None:
+        return None
+    policy = repos.link_policies.get(website.id)
+    if policy is None:
+        return None
+    return ReviewItem(
+        website,
+        policy,
+        repos.guest_post_pages.for_site(website.id),
+        sorted(repos.sample_articles.for_site(website.id), key=lambda a: a.url),
+    )
+
+
+def format_item(item: ReviewItem, *, max_links: int = 6) -> list[str]:
+    """Plain-text evidence for the CLI (and any other text UI)."""
+    w, p = item.website, item.policy
+    ratio = "n/a" if p.observed_ratio is None else f"{p.observed_ratio:.2f}"
+    lines = [
+        f"{w.domain}  ({w.site_name or 'no name'}; niche: {w.niche or '-'})",
+        f"  Label: {p.final_label}   confidence {p.confidence:.2f}"
+        + ("   NEEDS REVIEW" if p.needs_review else ""),
+        f"  Why queued: {item.why()}",
+        f"  Stated: {p.stated_policy}" + (f' - "{p.stated_evidence}"' if p.stated_evidence else ""),
+    ]
+    for page in item.guidelines:
+        lines.append(f"  Guidelines: {page.url}  (pricing: {page.pricing})")
+        if page.guidelines_summary:
+            lines.append(f"    {page.guidelines_summary}")
+    lines.append(
+        f"  Observed: {p.observed_dofollow} dofollow / {p.observed_nofollow} nofollow "
+        f"(ratio {ratio}) in {len(item.articles)} sample articles"
+    )
+    for art in item.articles:
+        lines.append(
+            f"    - {art.url}  [{art.dofollow_links} follow, {art.nofollow_links} nofollow]"
+        )
+        body = [lk for lk in (art.links or []) if lk.get("zone") in ("body", "bio")]
+        for lk in body[:max_links]:
+            rel = ",".join(lk.get("rel") or []) or "follow"
+            lines.append(f"        {lk['zone']}: {lk['url']}  rel={rel}")
+        if len(body) > max_links:
+            lines.append(f"        ... {len(body) - max_links} more")
+    if p.review_note:
+        lines.append(f"  Previous note: {p.review_note}")
+    return lines

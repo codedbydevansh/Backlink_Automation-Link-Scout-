@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from prospector.domain_utils import normalise_domain
@@ -204,6 +204,39 @@ class LinkPolicyRepo:
         values = {"website_id": website_id, **fields}
         return upsert(self.s, LinkPolicy, values, ["website_id"])
 
+    # Fields a human decides in review; an automatic re-classification must not touch them.
+    REVIEW_FIELDS = ("final_label", "confidence", "needs_review", "review_note", "reviewed_at")
+
+    def save_classification(self, website_id: int, **fields: Any) -> int:
+        """Store a fresh automatic classification. Once a site has been reviewed, only the
+        evidence (stated/observed) is refreshed; the human's label, note and confidence stay."""
+        existing = self.get(website_id)
+        if existing is not None and existing.reviewed_at is not None:
+            fields = {k: v for k, v in fields.items() if k not in self.REVIEW_FIELDS}
+        return self.upsert(website_id, **fields)
+
+    def apply_review(
+        self,
+        website_id: int,
+        label: FinalLabel | str,
+        note: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """A human confirmed or overrode the label: it is now certain and leaves the queue."""
+        if self.get(website_id) is None:
+            raise LookupError(f"website {website_id} has no link policy to review")
+        values = {
+            "final_label": _enum_value(FinalLabel, label),
+            "confidence": 1.0,
+            "needs_review": False,
+            "reviewed_at": now or utcnow(),
+        }
+        if note is not None:
+            values["review_note"] = note.strip() or None
+        self.s.execute(
+            update(LinkPolicy).where(LinkPolicy.website_id == website_id).values(**values)
+        )
+
     def get(self, website_id: int) -> LinkPolicy | None:
         stmt = select(LinkPolicy).where(LinkPolicy.website_id == website_id)
         return self.s.execute(stmt.execution_options(populate_existing=True)).scalar_one_or_none()
@@ -252,6 +285,13 @@ class SampleArticleRepo:
         _validate_columns(SampleArticle, fields)
         values = {"website_id": website_id, "url": url, **fields}
         return upsert(self.s, SampleArticle, values, ["website_id", "url"])
+
+    def prune(self, website_id: int, keep_urls: list[str]) -> int:
+        """Drop articles from earlier crawls: the sample is what this crawl saw."""
+        stmt = delete(SampleArticle).where(SampleArticle.website_id == website_id)
+        if keep_urls:
+            stmt = stmt.where(SampleArticle.url.not_in(keep_urls))
+        return self.s.execute(stmt).rowcount or 0
 
     def for_site(self, website_id: int) -> list[SampleArticle]:
         stmt = select(SampleArticle).where(SampleArticle.website_id == website_id)

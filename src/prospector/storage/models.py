@@ -196,6 +196,8 @@ class LinkPolicy(Base):
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     review_note: Mapped[str | None] = mapped_column(Text)
+    # set by `prospector review`: the label is then a human decision and re-crawls keep it
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     classified_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
 
     website: Mapped[Website] = relationship(back_populates="link_policy")

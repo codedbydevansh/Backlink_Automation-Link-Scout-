@@ -370,8 +370,9 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             nofollow_links=nofollow,
             links=[link.as_dict() for link in article.links],
         )
+    repos.sample_articles.prune(website_id, [a.url for a in ex.articles])
     if (c := ex.classification) is not None:
-        repos.link_policies.upsert(website_id, **c.as_policy_fields())
+        repos.link_policies.save_classification(website_id, **c.as_policy_fields())
 
 
 def _db_logger(factory, website_id: int, run_id: str) -> FetchLog:
