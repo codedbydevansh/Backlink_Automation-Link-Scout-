@@ -249,6 +249,72 @@ class CrawlLog(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
 
 
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    FINISHED = "finished"
+
+
+class ItemState(StrEnum):
+    PENDING = "pending"  # enqueued, not started
+    RUNNING = "running"  # a worker is on it
+    RETRYING = "retrying"  # failed, scheduled for another attempt
+    DONE = "done"
+    DEAD = "dead"  # gave up; see dead_letters
+
+
+UNFINISHED_STATES = (ItemState.PENDING.value, ItemState.RUNNING.value, ItemState.RETRYING.value)
+
+
+class CrawlRun(Base):
+    """One `prospector run`. Its items are the checkpoint for `run --resume`."""
+
+    __tablename__ = "crawl_runs"
+    __table_args__ = (_check_in("status", RunStatus, "status"),)
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default=RunStatus.RUNNING.value)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class RunItem(Base):
+    __tablename__ = "run_items"
+    __table_args__ = (
+        UniqueConstraint("run_id", "website_id"),
+        _check_in("state", ItemState, "state"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("crawl_runs.run_id", **_FK), nullable=False, index=True
+    )
+    website_id: Mapped[int] = mapped_column(ForeignKey("websites.id", **_FK), nullable=False)
+    state: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=ItemState.PENDING.value, index=True
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class DeadLetter(Base):
+    """Domains that failed max_retries times. `prospector retry-failed` re-queues them."""
+
+    __tablename__ = "dead_letters"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    website_id: Mapped[int] = mapped_column(
+        ForeignKey("websites.id", **_FK), unique=True, nullable=False
+    )
+    run_id: Mapped[str | None] = mapped_column(String(64))
+    error: Mapped[str] = mapped_column(Text, nullable=False)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+
 class SearchQuery(Base):
     __tablename__ = "search_queries"
     __table_args__ = (Index("ix_search_queries_lookup", "query", "provider", "page", "run_at"),)

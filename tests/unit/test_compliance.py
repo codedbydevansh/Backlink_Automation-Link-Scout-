@@ -12,7 +12,14 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "prospector"
 
 FORBIDDEN_PATTERNS = {
     "mail library import": re.compile(r"^\s*(import|from)\s+(smtplib|email\.mime|yagmail)\b", re.M),
-    "HTTP write method": re.compile(r"\.(post|put|patch|delete)\(", re.I),
+    # .post/.put/.patch( anywhere; .delete( only on HTTP-client-like names, because
+    # SQLAlchemy sessions and RQ jobs legitimately have .delete() for local data.
+    "HTTP write method": re.compile(
+        r"\.(post|put|patch)\("
+        r"|\b(httpx|requests|aiohttp|client|http_client|http|browser|page)\.delete\("
+        r"|\.(request|stream|build_request)\(\s*['\"](POST|PUT|PATCH|DELETE)['\"]",
+        re.I,
+    ),
     "browser form fill/submit": re.compile(r"\.(fill|submit|type)\(\s*['\"]", re.I),
 }
 
@@ -22,6 +29,23 @@ ALLOWED_WRITE_CALLS: dict[str, str] = {}
 
 def _source_files() -> list[Path]:
     return sorted(SRC.rglob("*.py"))
+
+
+def test_guard_patterns() -> None:
+    http = FORBIDDEN_PATTERNS["HTTP write method"]
+    for bad in (
+        "await client.post(url, data=form)",
+        "httpx.put(url)",
+        "requests.patch(u)",
+        "client.delete(url)",
+        "await client.request('POST', url)",
+        'client.stream("PUT", url)',
+    ):
+        assert http.search(bad), bad
+    for ok in ("session.delete(row)", "job.delete()", "await client.get(url)", "s.delete(dl)"):
+        assert not http.search(ok), ok
+    assert FORBIDDEN_PATTERNS["mail library import"].search("import smtplib")
+    assert FORBIDDEN_PATTERNS["browser form fill/submit"].search("page.fill('#email', x)")
 
 
 def test_source_tree_exists() -> None:

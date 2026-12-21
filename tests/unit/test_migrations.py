@@ -20,6 +20,9 @@ EXPECTED_TABLES = {
     "sample_articles",
     "crawl_log",
     "search_queries",
+    "crawl_runs",
+    "run_items",
+    "dead_letters",
     "alembic_version",
 }
 

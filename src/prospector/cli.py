@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -11,7 +14,7 @@ import typer
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from prospector import __version__
-from prospector.config import AppContext, ConfigError
+from prospector.config import CONFIG_PATH_ENV, AppContext, ConfigError
 
 app = typer.Typer(
     name="prospector",
@@ -134,6 +137,168 @@ def discover(
         typer.echo(line)
     for err in report.errors[:10]:
         typer.secho(f"  ! {err}", fg=typer.colors.YELLOW)
+
+
+def _redis(app_ctx: AppContext):
+    """Connected Redis client, or a clear error."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    from prospector.queue import connection
+
+    conn = connection.get_redis(app_ctx.settings.redis_url)
+    try:
+        conn.ping()
+    except (RedisConnectionError, RedisTimeoutError) as exc:
+        _fail(f"Cannot connect to Redis: {exc}. Is it running? (docker compose up -d redis)")
+    return conn
+
+
+@contextmanager
+def _child_env(app_ctx: AppContext) -> Iterator[None]:
+    """Worker processes read config.yaml themselves: point them at the same file."""
+    old = os.environ.get(CONFIG_PATH_ENV)
+    os.environ[CONFIG_PATH_ENV] = str(app_ctx.config_path)
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop(CONFIG_PATH_ENV, None)
+        else:
+            os.environ[CONFIG_PATH_ENV] = old
+
+
+def _drain_with_workers(app_ctx: AppContext, conn, workers: int) -> None:
+    from prospector.queue.workers import drain, run_worker_pool
+
+    url = app_ctx.settings.redis_url
+    typer.echo(f"Starting {workers} worker(s)... (Ctrl+C stops; `run --resume` continues)")
+    with _child_env(app_ctx):
+        try:
+            drain(conn, lambda: run_worker_pool(url, workers))
+        except KeyboardInterrupt:
+            _fail("Interrupted. Continue later with: prospector run --resume")
+
+
+def _print_summary(summary: dict) -> None:
+    states = ", ".join(f"{k} {v}" for k, v in sorted(summary["states"].items())) or "no items"
+    typer.echo(f"run {summary['run_id']}: {summary['status']} ({summary['total']} sites: {states})")
+    typer.echo(f"dead-letter queue: {summary['dead_letters']} domain(s)")
+
+
+WorkersOpt = Annotated[
+    int,
+    typer.Option(
+        "--workers",
+        "-w",
+        min=0,
+        help="Worker processes to start here (0 = only enqueue; workers run elsewhere).",
+    ),
+]
+
+
+@app.command()
+def run(
+    ctx: typer.Context,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Continue the latest unfinished run.")
+    ] = False,
+    workers: WorkersOpt = 4,
+    limit: Annotated[
+        int | None, typer.Option("--limit", min=1, help="At most N new sites in this run.")
+    ] = None,
+    run_id: Annotated[
+        str | None, typer.Option("--run-id", help="With --resume: which run to continue.")
+    ] = None,
+    abandon_previous: Annotated[
+        bool,
+        typer.Option(
+            "--abandon-previous",
+            help="Close an unfinished run and drop its queued jobs, then start a new run.",
+        ),
+    ] = False,
+) -> None:
+    """Queue every 'new' site (one job per domain) and process them with workers."""
+    from prospector.queue.runner import (
+        NothingToResumeError,
+        UnfinishedRunError,
+        resume_run,
+        run_summary,
+        start_run,
+    )
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        cfg = app_ctx.config
+        factory = _session_factory(app_ctx)
+        conn = _redis(app_ctx)
+        if resume:
+            plan = resume_run(factory, conn, cfg, run_id=run_id)
+        else:
+            plan = start_run(factory, conn, cfg, limit=limit, abandon_previous=abandon_previous)
+    except (ConfigError, UnfinishedRunError, NothingToResumeError) as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+
+    verb = "Resuming" if plan.resumed else "Started"
+    typer.echo(
+        f"{verb} run {plan.run_id}: {plan.items} site(s), {plan.enqueued} enqueued, "
+        f"{plan.already_queued} already in the queue."
+    )
+    if workers and plan.items:
+        _drain_with_workers(app_ctx, conn, workers)
+    _print_summary(run_summary(factory, plan.run_id))
+
+
+@app.command("retry-failed")
+def retry_failed_cmd(
+    ctx: typer.Context,
+    limit: Annotated[int | None, typer.Option("--limit", min=1)] = None,
+    workers: WorkersOpt = 0,
+) -> None:
+    """Move dead-lettered domains back into the queue (low priority) as a new run."""
+    from prospector.queue.runner import retry_failed, run_summary
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        cfg = app_ctx.config
+        factory = _session_factory(app_ctx)
+        conn = _redis(app_ctx)
+        plan = retry_failed(factory, conn, cfg, limit=limit)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+
+    if not plan.items:
+        typer.echo("The dead-letter queue is empty.")
+        return
+    typer.echo(f"Re-queued {plan.enqueued} domain(s) as run {plan.run_id}.")
+    if workers:
+        _drain_with_workers(app_ctx, conn, workers)
+    else:
+        typer.echo("Process them with `prospector run --resume` or a running `prospector worker`.")
+    _print_summary(run_summary(factory, plan.run_id))
+
+
+@app.command()
+def worker(
+    ctx: typer.Context,
+    burst: Annotated[bool, typer.Option("--burst", help="Exit when the queues are empty.")] = False,
+) -> None:
+    """Run one long-lived worker (what the Docker worker containers run)."""
+    from prospector.queue.workers import worker_main
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        app_ctx.config  # validate before starting  # noqa: B018
+        conn = _redis(app_ctx)
+    except ConfigError as exc:
+        _fail(exc)
+    conn.close()
+    with _child_env(app_ctx):
+        worker_main(app_ctx.settings.redis_url, burst)
 
 
 def _load_seeds(app_ctx: AppContext):

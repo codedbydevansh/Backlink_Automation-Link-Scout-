@@ -136,12 +136,38 @@ class ClassifierConfig(_Strict):
         return self
 
 
+class QueueConfig(_Strict):
+    """Worker queue tuning. Retry count is ``crawl.max_retries``."""
+
+    retry_intervals: list[int] = Field(
+        default_factory=lambda: [60, 300, 900],
+        min_length=1,
+        description="Seconds to wait before retry 1, 2, 3... (last value repeats).",
+    )
+    job_timeout: int = Field(1800, ge=30, description="Hard limit for one site, seconds")
+    lock_ttl: int = Field(1800, ge=30, description="Per-domain lock expiry, seconds")
+
+    @field_validator("retry_intervals")
+    @classmethod
+    def _non_negative(cls, values: list[int]) -> list[int]:
+        if any(v < 0 for v in values):
+            raise ValueError("retry intervals must be >= 0 seconds")
+        return values
+
+    @model_validator(mode="after")
+    def _lock_outlives_job(self) -> QueueConfig:
+        if self.lock_ttl < self.job_timeout:
+            raise ValueError("queue.lock_ttl must be >= queue.job_timeout")
+        return self
+
+
 class AppConfig(_Strict):
     niches: list[str] = Field(min_length=1)
     footprints: list[str] = Field(min_length=1)
     search: SearchConfig = SearchConfig()
     crawl: CrawlConfig = CrawlConfig()
     classifier: ClassifierConfig = ClassifierConfig()
+    queue: QueueConfig = QueueConfig()
     blocklist: list[str] = Field(default_factory=list)
     seed_csv: Path | None = None
     google_sheet_id: str | None = None
@@ -231,6 +257,10 @@ class AppContext:
     @cached_property
     def settings(self) -> Settings:
         return self._settings or load_settings()
+
+    @property
+    def config_path(self) -> Path:
+        return resolve_config_path(self._config_path).resolve()
 
     @cached_property
     def config(self) -> AppConfig:
