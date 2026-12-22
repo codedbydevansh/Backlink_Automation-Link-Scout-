@@ -331,9 +331,15 @@ runs and CI.
 
 ## Example output
 
-> To be filled in from the first real run (needs the search login,
-> `USER_AGENT_CONTACT_EMAIL` and running Postgres/Redis):
-> `prospector export --min-confidence 0.6 --out - | head -4`
+Three rows of a real export (22 December 2026), 9 of the 32 columns; the others hold contacts,
+their source pages, evidence texts and dates. Labels are not checked by hand: `needs_review`
+and the confidence say how far to trust them.
+
+| domain | final_label | confidence | needs_review | observed_dofollow | observed_nofollow | pricing | word_count_rule | guidelines_url |
+|---|---|---|---|---|---|---|---|---|
+| websiteep.com | dofollow | 0.7 | False | 10 | 0 | sponsored | 1000-1500 words | https://websiteep.com/write-for-us/ |
+| webcode.tools | nofollow | 0.6 | False | 0 | 9 | not_stated | min 800 words | https://webcode.tools/guest-post-write-for-us-tech-business-ai/ |
+| qalbit.com | dofollow | 0.5 | True | 3 | 0 | not_stated | 1200-2200 words | https://qalbit.com/write-for-us/ |
 
 ## Project layout
 
