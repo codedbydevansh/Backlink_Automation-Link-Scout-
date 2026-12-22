@@ -1,0 +1,48 @@
+# Throwaway stack for tests/e2e/test_docker_stack.py: real PostgreSQL, Redis and forking
+# Linux workers, with fake sites instead of the internet. Own project name, no published
+# ports, no volumes: it cannot touch the real data.
+name: prospector-test
+
+x-app: &app
+  image: backlink-prospector:app
+  working_dir: /workspace
+  environment:
+    PROSPECTOR_ENV: test
+    PROSPECTOR_TEST_HOSTS: ${PROSPECTOR_TEST_HOSTS:-}
+    PROSPECTOR_CONFIG: /tests/e2e/docker_config.yaml
+    DATABASE_URL: postgresql+psycopg://test:test@postgres:5432/test
+    REDIS_URL: redis://redis:6379/0
+    USER_AGENT_CONTACT_EMAIL: ops@example.org
+  volumes:
+    - ./tests:/tests:ro
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: test, POSTGRES_PASSWORD: test, POSTGRES_DB: test}
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "test"]
+      interval: 1s
+      retries: 60
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      retries: 60
+  sites:
+    <<: *app
+    entrypoint: ["python", "/tests/e2e/fake_sites.py", "8080"]
+  worker:
+    <<: *app
+    command: ["worker"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  app:
+    <<: *app
+    entrypoint: ["sleep", "infinity"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}

@@ -407,3 +407,12 @@ def test_values_too_long_for_the_database_are_dropped_not_cut(repos) -> None:
     _store_extraction(repos, wid, SiteExtraction(SiteInfo(site_name="n" * 400), contacts=contacts))
     assert [c.value for c in repos.contacts.for_site(wid)] == [f"{BASE}/contact"]
     assert len(repos.websites.get(DOMAIN).site_name) == 300
+
+
+@respx.mock
+async def test_site_without_https_is_crawled_over_http(clock) -> None:
+    """https:// refuses the connection; that must not count as "robots.txt unreachable"."""
+    respx.get(url__regex=r"^https://.*").mock(side_effect=httpx.ConnectError("refused"))
+    mount(respx.mock, clock=clock, base=f"http://{DOMAIN}")
+    res = await crawl(clock, max_pages_per_site=2)
+    assert res.status == SiteStatus.CRAWLED and res.base_url == f"http://{DOMAIN}"

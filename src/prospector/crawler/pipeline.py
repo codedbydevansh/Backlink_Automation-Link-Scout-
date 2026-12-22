@@ -139,6 +139,9 @@ class SiteCrawler:
                 res.stop(SiteStatus.SKIPPED, str(exc))
                 return None
             except RobotsUnavailableError as exc:
+                if exc.no_connection:  # e.g. no HTTPS here: try the next address
+                    last_error = str(exc)
+                    continue
                 raise TransientCrawlError(str(exc)) from None
             except NonPublicAddressError as exc:
                 res.stop(SiteStatus.SKIPPED, exc.reason)

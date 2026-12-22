@@ -264,7 +264,9 @@ class Fetcher:
             raise FetchError(url, f"invalid URL ({exc})", temporary=False) from None
         if policy.unreachable_reason:
             self.log(stage, url, "robots_unreachable", None, policy.unreachable_reason, None)
-            raise RobotsUnavailableError(policy.unreachable_reason)
+            raise RobotsUnavailableError(
+                policy.unreachable_reason, no_connection=policy.no_connection
+            )
         if not policy.can_fetch(url, self.user_agent):
             self.log(stage, url, "robots_disallowed", None, None, None)
             raise RobotsDisallowedError(url)

@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+import httpx
 from protego import Protego
 
 from prospector.crawler.netguard import PrivateAddressError
@@ -22,7 +23,14 @@ ROBOTS_MAX_BYTES = 500 * 1024
 
 
 class RobotsUnavailableError(Exception):
-    """robots.txt could not be fetched (5xx/429/network): crawling is not allowed now."""
+    """robots.txt could not be fetched (5xx/429/network): crawling is not allowed now.
+
+    ``no_connection``: nothing answers at this address at all (e.g. no HTTPS), so there is
+    no server whose rules could be missed; another address of the site may work."""
+
+    def __init__(self, reason: str, *, no_connection: bool = False) -> None:
+        super().__init__(reason)
+        self.no_connection = no_connection
 
 
 @dataclass
@@ -31,6 +39,7 @@ class RobotsPolicy:
     parser: Protego | None = None
     allow_all: bool = False
     unreachable_reason: str | None = None
+    no_connection: bool = False
     sitemaps: list[str] = field(default_factory=list)
 
     def can_fetch(self, url: str, user_agent: str) -> bool:
@@ -89,7 +98,9 @@ class RobotsCache:
         except PrivateAddressError:
             raise  # not a temporary problem: the caller must not retry
         except Exception as exc:  # network error = unreachable
-            return RobotsPolicy(origin, unreachable_reason=f"robots.txt unreachable ({exc})")
+            reason = f"robots.txt unreachable ({type(exc).__name__}: {exc})"
+            refused = isinstance(exc, httpx.ConnectError)
+            return RobotsPolicy(origin, unreachable_reason=reason, no_connection=refused)
         if 200 <= status < 300:
             parser = Protego.parse(body[:ROBOTS_MAX_BYTES])
             return RobotsPolicy(origin, parser=parser, sitemaps=list(parser.sitemaps))
