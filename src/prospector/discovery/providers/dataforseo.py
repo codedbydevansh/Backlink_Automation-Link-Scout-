@@ -10,6 +10,9 @@ How it differs from a page-by-page API:
   ``resolve_poisoned_results`` repairs them for the price of one more page; it stays on,
   because crawling unrelated sites costs far more.
 
+- Google wraps result links as ``google.com/goto?url=<opaque>``. ``resolve_goto_urls`` makes
+  DataForSEO return the real addresses (up to 40 s slower); without it no result is usable.
+
 The task is submitted with HTTP POST, the only method this API accepts. It goes to
 ``API_BASE``, never to a crawled site. See ALLOWED_WRITE_CALLS in test_compliance.py.
 
@@ -25,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+import structlog
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt
 
 from prospector.discovery.providers.base import (
@@ -36,6 +40,8 @@ from prospector.discovery.providers.base import (
     SearchProviderError,
     SearchResult,
 )
+
+log = structlog.get_logger(__name__)
 
 API_BASE = "https://api.dataforseo.com/v3"
 RESULTS_PER_PAGE = 10
@@ -50,6 +56,9 @@ _OPERATOR = re.compile(
     r"intext|intitle|inurl|link|site):",
     re.I,
 )
+
+# a wrapped link that was not resolved: it does not say which site it leads to
+_GOOGLE_LINK = re.compile(r"https?://(www\.)?google\.[a-z.]+/(goto|url)\?", re.I)
 
 # https://docs.dataforseo.com/v3/appendix/errors/
 OK = 20000
@@ -84,7 +93,7 @@ class DataForSeoProvider(SearchProvider):
         pages: int = 1,
         location_code: int = 2840,
         language_code: str = "en",
-        timeout: float = 120,  # live answers take seconds, a repaired page longer
+        timeout: float = 300,  # usually seconds; the API documents a maximum of 260 s
         max_retries: int = 3,
         base_url: str = API_BASE,
         client: httpx.AsyncClient | None = None,
@@ -119,6 +128,7 @@ class DataForSeoProvider(SearchProvider):
             "language_code": self.language_code,
             "depth": self.pages_per_request * RESULTS_PER_PAGE,
             "resolve_poisoned_results": True,
+            "resolve_goto_urls": True,
         }
         data = await self._with_retries(self._post, task)
         return parse_response(data, self.pages_per_request)
@@ -215,6 +225,9 @@ def parse_response(data: dict[str, Any], pages: int = 1) -> SearchPage:
         for item in result.get("items") or []
         if item.get("type") == "organic" and item.get("url")
     ]
+    usable = [item for item in organic if not _GOOGLE_LINK.match(item["url"])]
+    if len(usable) < len(organic):
+        log.warning("search.unresolved_links", dropped=len(organic) - len(usable))
     results = [
         SearchResult(
             url=item["url"],
@@ -222,13 +235,13 @@ def parse_response(data: dict[str, Any], pages: int = 1) -> SearchPage:
             snippet=item.get("description") or "",
             position=item.get("rank_group"),
         )
-        for item in organic
+        for item in usable
     ]
     per_page = Counter(int(item.get("page") or 1) for item in organic)
     returned = max([1, int(result.get("pages_count") or 1), *per_page])
     return SearchPage(
         results=results,
-        has_more=bool(results) and returned >= pages,
+        has_more=bool(organic) and returned >= pages,
         raw=data,
         page_counts=tuple(per_page[n] for n in range(1, returned + 1)),
         cost_usd=float(data.get("cost") or 0),

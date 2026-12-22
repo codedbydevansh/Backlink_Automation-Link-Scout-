@@ -6,6 +6,7 @@ import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -82,6 +83,7 @@ async def test_request_and_results() -> None:
             "language_code": "en",
             "depth": 30,
             "resolve_poisoned_results": True,
+            "resolve_goto_urls": True,
         }
     ]
     token = base64.b64encode(f"{LOGIN}:{PASSWORD}".encode()).decode()
@@ -98,6 +100,14 @@ async def test_fewer_pages_than_asked_means_no_more() -> None:
     respx.post(URL).respond(json=answer(pages=1))
     page = await provider(pages=3).search("q")
     assert page.page_counts == (9,) and page.has_more is False
+
+
+def test_wrapped_google_links_are_not_sites() -> None:
+    """A real reply (2026-12-22, without resolve_goto_urls): every link hides its site."""
+    path = Path(__file__).resolve().parents[1] / "fixtures" / "dataforseo" / "goto_links.json"
+    page = parse_response(json.loads(path.read_text(encoding="utf-8")))
+    assert page.results == [] and page.page_counts == (10,)
+    assert page.cost_usd == 0.004  # paid all the same
 
 
 # --------------------------------------------------------------------- errors

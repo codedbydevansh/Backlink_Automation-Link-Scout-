@@ -1,0 +1,172 @@
+{
+ "version": "0.1.20261210",
+ "status_code": 20000,
+ "status_message": "Ok.",
+ "time": "5.6799 sec.",
+ "cost": 0.004,
+ "tasks_count": 1,
+ "tasks_error": 0,
+ "tasks": [
+  {
+   "id": "00000000-0000-0000-0000-000000000000",
+   "status_code": 20000,
+   "status_message": "Ok.",
+   "time": "5.6229 sec.",
+   "cost": 0.004,
+   "result_count": 1,
+   "path": [
+    "v3",
+    "serp",
+    "google",
+    "organic",
+    "live",
+    "regular"
+   ],
+   "data": {
+    "api": "serp",
+    "function": "live",
+    "se": "google",
+    "se_type": "organic",
+    "keyword": "\"web development\" \"write for us\"",
+    "location_code": 2840,
+    "language_code": "en",
+    "depth": 10,
+    "resolve_poisoned_results": true,
+    "device": "desktop",
+    "os": "windows"
+   },
+   "result": [
+    {
+     "keyword": "\"web development\" \"write for us\"",
+     "type": "organic",
+     "se_domain": "google.com",
+     "location_code": 2840,
+     "language_code": "en",
+     "check_url": "https://www.google.com/search?q=%22web%20development%22%20%22write%20for%20us%22&hl=en&gl=US&ie=UTF-8&uule=w+CAIQIFISCQs2MuSEtepUEUK33kOSuTsc",
+     "datetime": "2026-12-22 16:42:18 +00:00",
+     "spell": null,
+     "refinement_chips": null,
+     "item_types": [
+      "organic",
+      "ai_overview"
+     ],
+     "se_results_count": 59,
+     "pages_count": 1,
+     "items_count": 10,
+     "items": [
+      {
+       "type": "organic",
+       "rank_group": 1,
+       "rank_absolute": 1,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Become a writer at SitePoint",
+       "description": "Ready to Write for Us? Thank you for your interest in writing for SitePoint ... The business of web development and design; Freelancing and running a\u00a0... Read more",
+       "url": "https://google.com/goto?url=OPAQUE0&gsessionid=X",
+       "breadcrumb": "https://www.sitepoint.com \u203a write-for-us"
+      },
+      {
+       "type": "organic",
+       "rank_group": 2,
+       "rank_absolute": 3,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write For Us \u2013 Web Design & Technology Guest Posts",
+       "description": "Write for us at WebsiteEP and submit guest posts about web design, web development, SEO, software, apps, AI, digital marketing, and technology.",
+       "url": "https://google.com/goto?url=OPAQUE1&gsessionid=X",
+       "breadcrumb": "https://websiteep.com \u203a write-for-us"
+      },
+      {
+       "type": "organic",
+       "rank_group": 3,
+       "rank_absolute": 4,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write For Us - Tech, AI, Business Guest Post",
+       "description": "Why Write for Us? ... tools gives you an opportunity to share your expertise with an audience interested in web development, SEO, technology, and online tools. Read more",
+       "url": "https://google.com/goto?url=OPAQUE2&gsessionid=X",
+       "breadcrumb": "https://webcode.tools \u203a guest-post-write-for-us-tech-busi..."
+      },
+      {
+       "type": "organic",
+       "rank_group": 4,
+       "rank_absolute": 5,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write For Us + Web Design : r/WebsitesSeller",
+       "description": "Write For Us + Web Design ... Is a Web Development for Designers Class Useful? r/technicalwriting. \u2022 5y ago. Is a Web Development for Designers\u00a0... Read more",
+       "url": "https://google.com/goto?url=OPAQUE3&gsessionid=X",
+       "breadcrumb": "3 years ago"
+      },
+      {
+       "type": "organic",
+       "rank_group": 5,
+       "rank_absolute": 6,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Software Development Write for Us: Guest Posts - Blog",
+       "description": "This is the software development write for us page of the QalbIT blog. ... Web DevelopmentWeb development \u00b7 E-Commerce DevelopmentWeb development \u00b7 Backend\u00a0... Read more",
+       "url": "https://google.com/goto?url=OPAQUE4&gsessionid=X",
+       "breadcrumb": "https://qalbit.com \u203a Blog"
+      },
+      {
+       "type": "organic",
+       "rank_group": 6,
+       "rank_absolute": 7,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write for Us | Share Your Programming Knowledge",
+       "description": "WRITE FOR US. Share Your Coding Jour. Join our community of passionate ... Web Development. HTML, CSS, JavaScript, React, Vue, Angular, Node.js. Mobile\u00a0... Read more",
+       "url": "https://google.com/goto?url=OPAQUE5&gsessionid=X",
+       "breadcrumb": "https://www.codewithbismillah.com \u203a write-for-us"
+      },
+      {
+       "type": "organic",
+       "rank_group": 7,
+       "rank_absolute": 8,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write for Us",
+       "description": "Jul 18, 2026 \u2014 Write for Us. Are you passionate about technology, digital marketing, web development, mobile apps, artificial intelligence, or business growth? Read more",
+       "url": "https://google.com/goto?url=OPAQUE6&gsessionid=X",
+       "breadcrumb": "https://www.swiftmazetech.com \u203a blog \u203a write-for-us"
+      },
+      {
+       "type": "organic",
+       "rank_group": 8,
+       "rank_absolute": 9,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write for us! \u2022 WebDataRocks",
+       "description": "Write for us ! We'd be ... Our audience's interest is intersecting between web development, data analytics, data science, data visualization, and reporting. Read more",
+       "url": "https://google.com/goto?url=OPAQUE7&gsessionid=X",
+       "breadcrumb": "https://www.webdatarocks.com \u203a write-for-us"
+      },
+      {
+       "type": "organic",
+       "rank_group": 9,
+       "rank_absolute": 10,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write for Webix Blog \u2013 Guest Posting & Outreach for Authors",
+       "description": "Jan 8, 2019 \u2014 Write for us \u2013 share your expertise with the world! \u00b7 real cases in web development, \u00b7 thoughts and opinions about the future of technology and JS\u00a0... Read more",
+       "url": "https://google.com/goto?url=OPAQUE8&gsessionid=X",
+       "breadcrumb": "https://blog.webix.com \u203a write-for-us"
+      },
+      {
+       "type": "organic",
+       "rank_group": 10,
+       "rank_absolute": 11,
+       "page": 1,
+       "domain": "google.com",
+       "title": "Write for Us | Submit Blog Article, Case Study, Free ...",
+       "description": "Write for Us. Get your case blog article, study, freebie, code snippet ... Web Development & Coding blog articles \u00b7 Lifestyle blog articles \u00b7 Branding blog\u00a0... Read more",
+       "url": "https://google.com/goto?url=OPAQUE9&gsessionid=X",
+       "breadcrumb": "https://creativesfeed.com \u203a contact \u203a submit-study"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

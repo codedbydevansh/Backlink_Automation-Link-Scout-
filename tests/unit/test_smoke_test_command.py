@@ -134,3 +134,16 @@ def test_no_worker_means_nothing_is_spent(ctx, monkeypatch) -> None:
 def test_an_edited_ledger_cannot_add_sites(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "ledger.json", domains=[f"s{i}.com" for i in range(20)])
     assert len(smoke._choose_sites(SearchPage(), None, ledger)) == smoke.MAX_SITES
+
+
+def test_saved_response_without_results_is_replaced(ctx) -> None:
+    """The first live search came back without a usable link; replaying it is pointless."""
+    run, _, folder, _ = ctx
+    Ledger(folder / "ledger.json", searches_sent=1).save()
+    (folder / "search-serpapi.json").write_text('{"organic_results": []}', encoding="utf-8")
+    provider = CountingProvider()
+    result = run(provider)
+    assert provider.sent == 1 and result.searches_total == 2  # still within the limit of 3
+    assert (folder / "unusable-1-search-serpapi.json").is_file()
+    run(None)
+    assert provider.sent == 1

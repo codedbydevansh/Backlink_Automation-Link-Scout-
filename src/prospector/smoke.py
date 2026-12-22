@@ -132,6 +132,15 @@ def preflight(app_ctx: AppContext, factory: sessionmaker[Session], conn: Redis) 
 # --------------------------------------------------------------------- search
 
 
+def _saved_response(saved: Path, provider: str) -> SearchPage | None:
+    """The saved search, or None if there is none or it holds no result at all (then it
+    cannot be replayed, and a new search is needed)."""
+    if not saved.is_file():
+        return None
+    page = RESPONSE_PARSERS[provider](json.loads(saved.read_text(encoding="utf-8")))
+    return page if page.results else None
+
+
 async def _search(
     provider: SearchProvider, ledger: Ledger, saved: Path, echo: Callable[[str], None]
 ) -> tuple[SearchPage, int, int | None]:
@@ -144,10 +153,9 @@ async def _search(
 async def _search_once(
     provider: SearchProvider, ledger: Ledger, saved: Path, echo: Callable[[str], None]
 ) -> tuple[SearchPage, int, int | None]:
-    if saved.is_file():
+    if (page := _saved_response(saved, provider.name)) is not None:
         echo(f"search: using the saved response {saved.name} (0 searches)")
-        parse = RESPONSE_PARSERS[provider.name]
-        return parse(json.loads(saved.read_text(encoding="utf-8"))), 0, None
+        return page, 0, None
     left = await provider.remaining_searches()
     if left is None or left < MAX_SEARCHES:
         raise SmokeTestError(
@@ -159,6 +167,8 @@ async def _search_once(
     ledger.count_search()
     page = await provider.search(QUERY)
     saved.parent.mkdir(parents=True, exist_ok=True)
+    if saved.is_file():  # keep the unusable one for the record
+        saved.replace(saved.with_name(f"unusable-{ledger.searches_sent - 1}-{saved.name}"))
     saved.write_text(json.dumps(page.raw, indent=2, ensure_ascii=False), encoding="utf-8")
     return page, 1, left
 
@@ -244,7 +254,8 @@ def run_smoke_test(
         def new_provider() -> SearchProvider:
             return make_provider(app_ctx, pages=1, max_retries=0)
 
-        provider = _Replay(name) if saved.is_file() else new_provider()
+        replay = _saved_response(saved, name) is not None
+        provider = _Replay(name) if replay else new_provider()
     else:
         given = provider
 
