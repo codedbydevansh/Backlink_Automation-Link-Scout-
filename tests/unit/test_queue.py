@@ -401,6 +401,20 @@ def test_retry_failed_requeues_dead_letters(factory, conn, wc, handler) -> None:
     assert run_summary(factory, plan.run_id)["status"] == "finished"
 
 
+def test_success_settles_an_earlier_failure(factory, conn, wc, handler) -> None:
+    """Live run: a site that failed once stayed on the failed list after a good crawl."""
+    handler.script["bad.co.in"] = [PermanentError("down")]
+    start_run(factory, conn, wc.config)
+    work(conn)
+    with session_scope(factory) as s:
+        websites = Repos(s).websites
+        websites.set_status(websites.get("bad.co.in").id, "new")
+    start_run(factory, conn, wc.config, only=["bad.co.in"])
+    work(conn)
+    with session_scope(factory) as s:
+        assert DeadLetterRepo(s).count() == 0
+
+
 def test_retry_failed_with_empty_dlq(factory, conn, wc) -> None:
     plan = retry_failed(factory, conn, wc.config)
     assert plan.items == 0

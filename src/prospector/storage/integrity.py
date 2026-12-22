@@ -17,8 +17,9 @@ from prospector.storage.models import (
     Website,
 )
 
-# table -> the columns that identify one real-world fact. Case and a trailing slash do not
-# make a second fact, so they are ignored: the database constraints alone would not see that.
+# table -> the columns that identify one real-world fact. Case, a trailing slash, http or
+# https and "www." do not make a second fact, so they are ignored: the database constraints
+# alone would not see that.
 _NATURAL_KEYS: dict[type[Base], tuple[str, ...]] = {
     Website: ("domain",),
     GuestPostPage: ("website_id", "url"),
@@ -34,7 +35,10 @@ _NATURAL_KEYS: dict[type[Base], tuple[str, ...]] = {
 def _key(model: type[Base], name: str):
     column = getattr(model, name)
     if name in ("domain", "url", "value"):
-        return func.rtrim(func.lower(column), "/")
+        key = func.rtrim(func.lower(column), "/")
+        for prefix in ("https://", "http://", "://www."):
+            key = func.replace(key, prefix, "://")
+        return key
     return column
 
 

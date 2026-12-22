@@ -221,7 +221,7 @@ _TOPIC_STOP = re.compile(
     re.I,
 )
 _NOT_A_TOPIC = re.compile(r"\b(we|us|our|you|your|i|my)\b|['’](ll|re|ve)\b", re.I)
-_TOPIC_LABEL = re.compile(r"\b(topics?|accept|looking for|write about|niches?|subjects?)\b", re.I)
+_TOPIC_LABEL = re.compile(r"\b(topics|accept|looking for|write about|niches|subjects)\b", re.I)
 _TOPIC_STRIP = re.compile(
     r"^(the|a|an|topics? (like|such as|including)|such as|like|including)\s+", re.I
 )
@@ -271,7 +271,8 @@ def _topics_from_sentences(text: str) -> list[str]:
         if _NOT_TOPIC_HEADING.search(sentence):
             continue
         m = _TOPIC_LIST_SENTENCE.search(sentence) or _TOPIC_SENTENCE.search(sentence)
-        if m and re.search(r",|\band\b|&", m.group("list")):
+        # a pronoun means the match ran into the rest of the sentence
+        if m and re.search(r",|\band\b|&", m["list"]) and not _NOT_A_TOPIC.search(m["list"]):
             out.extend(_split_topics(m.group("list")))
     return out
 

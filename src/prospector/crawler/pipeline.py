@@ -393,6 +393,7 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             pricing_source_text=g.pricing.source_text,
             source_url=g.url,
         )
+        repos.guest_post_pages.prune(website_id, g.url)
     for contact in ex.contacts:
         if len(contact.value) > MAX_CONTACT_LENGTH:
             continue  # a cut-off address or form URL would be wrong; better none

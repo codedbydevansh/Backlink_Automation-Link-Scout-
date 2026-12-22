@@ -175,6 +175,7 @@ def _process_domain(domain: str, run_id: str, job) -> str:
 
         with session_scope(wc.session_factory) as s:
             RunRepo(s).set_item_state(run_id, website_id, ItemState.DONE)
+            DeadLetterRepo(s).remove([website_id])  # an earlier failure is settled now
         _job_log(wc, website_id, run_id, "ok", started=started)
         log.info("job.done", result=result, duration_ms=int((time.monotonic() - started) * 1000))
         _after_item(wc, run_id, dead=False)

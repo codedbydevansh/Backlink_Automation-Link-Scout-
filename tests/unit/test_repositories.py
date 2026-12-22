@@ -230,3 +230,5 @@ def test_duplicate_rows_sees_what_constraints_miss(repos: Repos) -> None:
     assert not any(duplicate_rows(repos.session).values())
     repos.sample_articles.upsert(wid, "https://dup.com/A/")
     assert duplicate_rows(repos.session)["sample_articles"] == 1
+    repos.sample_articles.upsert(wid, "http://www.dup.com/a")  # same page, other address
+    assert duplicate_rows(repos.session)["sample_articles"] == 2

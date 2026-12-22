@@ -226,6 +226,13 @@ class GuestPostPageRepo:
         values = {"website_id": website_id, "url": url, **fields, "updated_at": utcnow()}
         return upsert(self.s, GuestPostPage, values, ["website_id", "url"])
 
+    def prune(self, website_id: int, keep_url: str) -> int:
+        """Drop the page's earlier addresses (http:// before https://, a moved page...)."""
+        stmt = delete(GuestPostPage).where(
+            GuestPostPage.website_id == website_id, GuestPostPage.url != keep_url
+        )
+        return self.s.execute(stmt).rowcount or 0
+
     def for_site(self, website_id: int) -> list[GuestPostPage]:
         stmt = select(GuestPostPage).where(GuestPostPage.website_id == website_id)
         return list(self.s.execute(stmt.execution_options(populate_existing=True)).scalars())

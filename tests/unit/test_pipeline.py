@@ -425,3 +425,17 @@ async def test_one_network_hiccup_on_robots_does_not_cost_the_site(clock) -> Non
     mount(respx.mock, {"/robots.txt": robots}, clock=clock)
     res = await crawl(clock, max_pages_per_site=2, max_retries=2)
     assert res.status == SiteStatus.CRAWLED and res.base_url == BASE
+
+
+def test_moved_guidelines_page_replaces_the_old_row(repos) -> None:
+    """Live run: http://…/write-for-us/ and https://…/write-for-us/ were both kept."""
+    from prospector.crawler.pipeline import _store_extraction
+    from prospector.extractors.guidelines import extract_guidelines
+    from prospector.extractors.site import SiteExtraction
+    from prospector.extractors.site_info import SiteInfo
+
+    wid = repos.websites.upsert(DOMAIN)
+    for scheme in ("http", "https"):
+        page = extract_guidelines(f"{scheme}://{DOMAIN}/write-for-us/", read("write-for-us.html"))
+        _store_extraction(repos, wid, SiteExtraction(SiteInfo(), guidelines=page))
+    assert [g.url for g in repos.guest_post_pages.for_site(wid)] == [f"{BASE}/write-for-us/"]

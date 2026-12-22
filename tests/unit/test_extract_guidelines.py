@@ -185,7 +185,7 @@ def test_refused_paid_content_is_not_an_offer(text, pricing) -> None:
 def test_sentence_fragments_and_category_links_are_not_topics() -> None:
     page = """<main><p>If you are interested in a paid article, mention that clearly in your
     pitch, and we'll provide the available pricing and terms.</p>
-    <p>Every category maps to our categories.</p>
+    <p>Where your topic lives, and all our categories</p>
     <ul><li><a href="/blog/crm/">Articles in CRM</a></li><li><a href="/blog/erp/">ERP</a></li></ul>
     <h3>Topics we accept</h3><ul><li><a href="/seo/">SEO</a></li><li>Web design</li></ul></main>"""
     assert accepted_topics(page, clean_text(page)) == ["SEO", "Web design"]
