@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import time
 
 import pytest
 
@@ -15,7 +16,7 @@ from prospector.crawler.page_finder import (
     parse_feed,
     parse_sitemap,
 )
-from prospector.crawler.rate_limiter import DomainRateLimiter
+from prospector.crawler.rate_limiter import DomainRateLimiter, RedisRateLimiter
 from prospector.crawler.robots import RobotsCache
 from prospector.crawler.terms import find_scraping_prohibition
 from tests.site_mock import BASE, DOMAIN, FakeClock, read
@@ -262,3 +263,29 @@ def test_parse_sitemaps() -> None:
     assert urlset.urls[0][0].endswith("/category/guest-posts/")  # newest first
     assert urlset.urls[1][0].endswith("/2024/08/newest-sitemap-only-post/")
     assert urlset.children == []
+
+
+def test_redis_limiter_keeps_the_gap_between_two_jobs(conn) -> None:
+    """Each job builds its own limiter; the gap must survive that."""
+    first = RedisRateLimiter(conn, 2, 2)
+    assert first._take_slot("a.com", 2) == 0
+    waiting = RedisRateLimiter(conn, 2, 2)._take_slot("a.com", 2)
+    assert 1.5 < waiting <= 2.1
+    assert RedisRateLimiter(conn, 2, 2)._take_slot("other.com", 2) == 0
+
+
+async def test_redis_limiter_really_waits(conn) -> None:
+    started = time.monotonic()
+    for _ in range(3):  # a new limiter per request, as with separate jobs
+        await RedisRateLimiter(conn, 0.2, 0.2).wait("a.com")
+    assert time.monotonic() - started >= 0.4
+
+
+async def test_longest_crawl_delay_of_a_site_wins() -> None:
+    clock = FakeClock()
+    limiter = clock.limiter(2, 2)
+    limiter.set_crawl_delay("a.com", 10)
+    limiter.set_crawl_delay("a.com", 4)  # another host of the same site
+    limiter.set_crawl_delay("a.com", None)
+    await limiter.wait("a.com")
+    assert await limiter.wait("a.com") == 10

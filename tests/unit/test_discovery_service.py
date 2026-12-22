@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from prospector.config import AppConfig, CrawlConfig, SearchConfig
 from prospector.discovery.providers.base import (
     AuthError,
+    QuotaExceededError,
     SearchPage,
     SearchProvider,
     SearchProviderError,
@@ -197,14 +198,15 @@ async def test_recently_crawled_skipped_old_ones_requeued(factory) -> None:
     )
     report = await service(make_config(), factory, provider).run(niche="digital marketing")
     assert report.recently_crawled == 1
-    assert report.requeued_sites == 2
+    assert report.requeued_sites == 1
     assert report.already_queued == 1
+    assert report.ruled_out == 1
     with session_scope(factory) as s:
         repo = Repos(s).websites
         assert repo.get("fresh.com").status == "crawled"
         assert repo.get("stale.com").status == "new"
         skipped = repo.get("robots-skipped.com")
-        assert skipped.status == "new" and skipped.skip_reason is None
+        assert skipped.status == "skipped" and skipped.skip_reason == "robots"  # never again
         assert repo.get("waiting.com").niche == "old niche"  # first niche kept
         assert repo.get("stale.com").niche == "digital marketing"  # filled in when empty
 
@@ -226,3 +228,60 @@ async def test_fatal_error_aborts(factory) -> None:
     with pytest.raises(AuthError):
         await service(make_config(), factory, provider).run(niche="digital marketing")
     assert len(provider.calls) == 1
+
+
+async def test_results_already_paid_for_survive_an_empty_account(factory) -> None:
+    """The quota ran out on the third search: the first two must keep their sites."""
+    pages = {(Q, 1): full_page("p"), (Q, 2): full_page("q")}
+    errors = {(Q, 3): QuotaExceededError("no searches left")}
+    with pytest.raises(QuotaExceededError):
+        await service(make_config(), factory, FakeProvider(pages, errors=errors)).run()
+    assert count(factory, SearchQuery) == 2
+    assert count(factory, Website) == 20
+
+
+async def test_short_page_with_more_results_continues(factory) -> None:
+    """Google often shows 8-9 organic results on a page that is not the last one."""
+    short = results(*[f"https://n{i}.com/" for i in range(9)], has_more=True)
+    provider = FakeProvider(pages={(Q, 1): short, (Q, 2): results("https://last.com/")})
+    svc = service(make_config(), factory, provider)
+    await svc.run(niche="digital marketing")
+    assert (Q, 2) in provider.calls and (Q, 3) not in provider.calls
+
+    again = FakeProvider()
+    report = await service(make_config(), factory, again).run(niche="digital marketing")
+    assert again.calls == [] and report.requests_cached == 4
+
+
+class AccountProvider(FakeProvider):
+    def __init__(self, left: int | Exception, **kw) -> None:
+        super().__init__(**kw)
+        self.left = left
+
+    async def remaining_searches(self) -> int | None:
+        if isinstance(self.left, Exception):
+            raise self.left
+        return self.left
+
+
+async def test_plan_and_account_limit(factory) -> None:
+    provider = AccountProvider(2, default=full_page("z"))
+    svc = service(make_config(monthly_budget=50), factory, provider)
+    plan = await svc.plan("ai services")
+    assert (plan.planned, plan.budget_left, plan.account_left, plan.limit) == (9, 50, 2, 2)
+    assert provider.calls == []  # planning is free
+    report = await svc.run(niche="ai services", plan=plan)
+    assert len(provider.calls) == 2 and report.budget_exhausted
+
+
+async def test_plan_does_not_count_pages_already_run(factory) -> None:
+    pages = {(Q, 1): full_page("a"), (Q, 2): results("https://b.com/")}
+    await service(make_config(), factory, FakeProvider(pages=pages)).run("digital marketing")
+    plan = await service(make_config(), factory, FakeProvider()).plan("digital marketing")
+    assert (plan.planned, plan.already_run) == (0, 9)
+
+
+async def test_failed_account_check_keeps_the_monthly_budget(factory) -> None:
+    provider = AccountProvider(SearchProviderError("timeout"), default=full_page("z"))
+    plan = await service(make_config(monthly_budget=4), factory, provider).plan()
+    assert plan.account_left is None and plan.limit == 4

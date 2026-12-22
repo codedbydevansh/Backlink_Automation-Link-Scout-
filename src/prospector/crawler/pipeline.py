@@ -8,31 +8,37 @@ Order of work (stops early when the site must be skipped):
    RSS/Atom feed, then the sitemap, then article links on the homepage.
 
 Outcome -> ``websites.status``: crawled / skipped (robots, terms, offsite redirect,
-crawl-delay) / blocked (401/403/429 on the homepage) / failed (homepage gone).
+crawl-delay, HTTP 401/403, non-public address) / failed (homepage gone or broken).
+Skipped sites are never retried automatically.
 Crawled sites then go through the extractors (site info, guidelines, contacts, sample
 articles) and everything is stored in one transaction.
-Network trouble raises :class:`TransientCrawlError` so the queue retries the site.
+Timeouts, network trouble, 429 and 5xx raise :class:`TransientCrawlError` so the queue
+retries the site.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
 import structlog
 
 from prospector.classifier import classify_site
-from prospector.config import AppConfig, ClassifierConfig, ConfigError
+from prospector.config import AppConfig, ClassifierConfig, ConfigError, data_dir
 from prospector.crawler.fetcher import (
     FetchedPage,
     Fetcher,
     FetchError,
     FetchLog,
+    NonPublicAddressError,
     PageBudgetExceededError,
     Renderer,
     RobotsDisallowedError,
@@ -40,6 +46,7 @@ from prospector.crawler.fetcher import (
 )
 from prospector.crawler.html import origin, visible_text
 from prospector.crawler.js_fallback import PlaywrightRenderer
+from prospector.crawler.netguard import guarded_transport
 from prospector.crawler.page_finder import (
     GUIDELINE_FALLBACK_PATHS,
     SiteLinks,
@@ -51,19 +58,20 @@ from prospector.crawler.page_finder import (
     parse_feed,
     parse_sitemap,
 )
-from prospector.crawler.rate_limiter import DomainRateLimiter
+from prospector.crawler.rate_limiter import DomainRateLimiter, RedisRateLimiter
 from prospector.crawler.robots import RobotsUnavailableError
 from prospector.crawler.terms import find_scraping_prohibition
 from prospector.extractors.articles import BODY_ZONES
 from prospector.extractors.site import SiteExtraction, extract_site
 from prospector.extractors.summariser import Summariser, make_summariser
 from prospector.storage.db import session_scope
-from prospector.storage.models import SiteStatus, utcnow
+from prospector.storage.models import Contact, SiteStatus, utcnow
 from prospector.storage.repositories import Repos
 
 log = structlog.get_logger(__name__)
 
-BLOCKING_STATUSES = {401, 403, 429}
+MAX_CONTACT_LENGTH = Contact.__table__.columns["value"].type.length
+REFUSED_STATUSES = {401, 403}  # the site does not want us: never retried
 
 
 class TransientCrawlError(Exception):
@@ -110,12 +118,6 @@ class SiteCrawler:
             return
         res.base_url = origin(home.final_url)
 
-        delay = (await self.f.robots_policy(home.final_url)).crawl_delay(self.f.user_agent)
-        if delay and delay > self.config.crawl.max_crawl_delay:
-            res.stop(SiteStatus.SKIPPED, f"robots.txt Crawl-delay {delay:g}s is too long")
-            return
-        self.f.limiter.set_crawl_delay(self.domain, delay)
-
         links = find_site_links(home.text, home.final_url, self.domain)
         if await self._terms_forbid(res, links):
             return
@@ -138,7 +140,13 @@ class SiteCrawler:
                 return None
             except RobotsUnavailableError as exc:
                 raise TransientCrawlError(str(exc)) from None
+            except NonPublicAddressError as exc:
+                res.stop(SiteStatus.SKIPPED, exc.reason)
+                return None
             except FetchError as exc:
+                if not exc.temporary:
+                    res.stop(SiteStatus.FAILED, f"homepage: {exc.reason}")
+                    return None
                 last_error = exc.reason
                 continue
             res.http_status = page.status
@@ -148,10 +156,10 @@ class SiteCrawler:
                     f"homepage redirects to another site: {page.offsite_redirect}",
                 )
                 return None
-            if page.status in BLOCKING_STATUSES:
-                res.stop(SiteStatus.BLOCKED, f"homepage returned HTTP {page.status}")
+            if page.status in REFUSED_STATUSES:
+                res.stop(SiteStatus.SKIPPED, f"homepage refused us (HTTP {page.status})")
                 return None
-            if page.status >= 500:
+            if page.status == 429 or page.status >= 500:
                 raise TransientCrawlError(f"homepage returned HTTP {page.status}")
             if not page.ok:
                 res.stop(SiteStatus.FAILED, f"homepage returned HTTP {page.status}")
@@ -290,19 +298,25 @@ async def crawl_domain(
     renderer: Renderer | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     limiter: DomainRateLimiter | None = None,
+    max_pages: int | None = None,
+    on_page: Callable[[str, FetchedPage], None] | None = None,
     sleep=asyncio.sleep,
 ) -> SiteCrawlResult:
     ua = build_user_agent(contact_email)
     limiter = limiter or DomainRateLimiter(config.crawl.min_delay, config.crawl.max_delay)
-    async with httpx.AsyncClient(transport=transport, http2=False) as client:
+    cap = config.crawl.max_pages_per_site
+    transport = transport or guarded_transport()
+    async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
         fetcher = Fetcher(
             client,
             user_agent=ua,
             limiter=limiter,
             max_retries=config.crawl.max_retries,
-            max_pages=config.crawl.max_pages_per_site,
+            max_pages=min(cap, max_pages) if max_pages else cap,
+            max_crawl_delay=config.crawl.max_crawl_delay,
             timeout=config.crawl.timeout,
             renderer=renderer,
+            on_page=on_page,
             log=log_fetch,
             sleep=sleep,
         )
@@ -377,9 +391,12 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             source_url=g.url,
         )
     for contact in ex.contacts:
+        if len(contact.value) > MAX_CONTACT_LENGTH:
+            continue  # a cut-off address or form URL would be wrong; better none
         repos.contacts.upsert(website_id, contact.type, contact.value, contact.source_url)
     for article in ex.articles:
         outbound, dofollow, nofollow = article.counts(BODY_ZONES)
+        _, dofollow_domains, nofollow_domains = article.domain_counts(BODY_ZONES)
         repos.sample_articles.upsert(
             website_id,
             article.url,
@@ -388,11 +405,31 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             outbound_links=outbound,
             dofollow_links=dofollow,
             nofollow_links=nofollow,
+            dofollow_domains=dofollow_domains,
+            nofollow_domains=nofollow_domains,
             links=[link.as_dict() for link in article.links],
         )
     repos.sample_articles.prune(website_id, [a.url for a in ex.articles])
     if (c := ex.classification) is not None:
         repos.link_policies.save_classification(website_id, **c.as_policy_fields())
+
+
+def page_saver(folder: Path) -> Callable[[str, FetchedPage], None]:
+    """Keep a copy of every fetched page plus an index, as evidence to check by hand."""
+
+    def save(stage: str, page: FetchedPage) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        index = folder / "index.jsonl"
+        number = len(index.read_text(encoding="utf-8").splitlines()) if index.exists() else 0
+        name = f"{number + 1:02d}-{re.sub(r'[^a-z]+', '-', stage)}.html"
+        (folder / name).write_bytes(page.content)
+        keep = ("content-type", "x-robots-tag")
+        headers = {k: v for k, v in page.headers.items() if k in keep}
+        entry = {"file": name, "stage": stage, "url": page.final_url, "status": page.status}
+        with index.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({**entry, "headers": headers}) + "\n")
+
+    return save
 
 
 def _db_logger(factory, website_id: int, run_id: str) -> FetchLog:
@@ -432,6 +469,7 @@ def _summariser(ctx: Any) -> Summariser:
 
 def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     """RQ handler: crawl ``domain`` and store the outcome."""
+    from prospector.queue.checkpoint import RunRepo
     from prospector.queue.jobs import PermanentError
 
     if not ctx.contact_email:
@@ -441,14 +479,28 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
         if site is None:
             raise PermanentError(f"{domain} is not in the websites table")
         website_id = site.id
+        run = RunRepo(s).get(run_id)
+        max_pages = run.max_pages if run is not None else None
+        save_pages = run is not None and run.save_pages
 
+    delays = (ctx.config.crawl.min_delay, ctx.config.crawl.max_delay)
+    limiter = RedisRateLimiter(ctx.redis, *delays) if ctx.redis is not None else None
     renderer = None
     if ctx.config.crawl.js_fallback and PlaywrightRenderer.available():
         renderer = PlaywrightRenderer(build_user_agent(ctx.contact_email), ctx.config.crawl.timeout)
 
     db_log = _db_logger(ctx.session_factory, website_id, run_id)
     result = asyncio.run(
-        crawl_domain(domain, ctx.config, ctx.contact_email, log_fetch=db_log, renderer=renderer)
+        crawl_domain(
+            domain,
+            ctx.config,
+            ctx.contact_email,
+            log_fetch=db_log,
+            renderer=renderer,
+            limiter=limiter,
+            max_pages=max_pages,
+            on_page=page_saver(data_dir() / "pages" / run_id / domain) if save_pages else None,
+        )
     )
     extraction = extract_result(result, _summariser(ctx), ctx.config.classifier, db_log)
     with logged_stage(db_log, "store", result.base_url):

@@ -95,9 +95,41 @@ def test_sentry_only_with_dsn() -> None:
     sdk = FakeSdk()
     assert init_sentry(None, sdk=sdk) is False and sdk.kwargs is None
     assert init_sentry("https://key@o1.ingest.sentry.io/1", sdk=sdk) is True
-    assert sdk.kwargs["send_default_pii"] is False
-    assert sdk.kwargs["include_local_variables"] is False
     assert sdk.kwargs["before_send"] is _scrub
+
+
+def test_real_sentry_sdk_accepts_our_options_and_hides_the_key() -> None:
+    """A stand-in SDK accepted options that the installed one rejects with a TypeError."""
+    import httpx
+    import respx
+    import sentry_sdk
+
+    events: list = []
+
+    class MemoryTransport(sentry_sdk.transport.Transport):
+        def capture_envelope(self, envelope) -> None:
+            events.append(envelope.get_event())
+
+    class Sdk:
+        @staticmethod
+        def init(**options) -> None:
+            sentry_sdk.init(transport=MemoryTransport, **options)
+
+    key = "k" * 8 + "-secret"
+    try:
+        assert init_sentry("https://public@o1.ingest.sentry.io/1", sdk=Sdk)
+        with respx.mock:
+            respx.get("https://serpapi.com/search.json").respond(json={})
+            agent = {"User-Agent": "Bot (+contact: owner@corp.com)"}
+            httpx.get("https://serpapi.com/search.json", params={"api_key": key}, headers=agent)
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError as exc:
+            sentry_sdk.capture_exception(exc)
+    finally:
+        sentry_sdk.init()  # off again for the other tests
+    assert events and "boom" in str(events)
+    assert key not in str(events) and "owner@corp.com" not in str(events[0].get("breadcrumbs"))
 
 
 def test_sentry_scrubs_secrets() -> None:

@@ -39,12 +39,12 @@ class ReviewItem:
 
     def why(self) -> str:
         p = self.policy
-        if p.needs_review:
-            return f"stated {p.stated_policy} disagrees with observed {p.final_label}"
         if p.observed_ratio is None and p.stated_policy == "not_mentioned":
-            return "no link evidence found"
+            return "no usable link evidence found"
         if p.observed_ratio is None:
-            return "stated policy only, no links observed"
+            return "stated policy only, too few links observed"
+        if p.needs_review and p.stated_policy != "not_mentioned":
+            return f"stated {p.stated_policy} disagrees with observed {p.final_label}"
         return f"low confidence ({p.confidence:.2f})"
 
 
@@ -129,7 +129,8 @@ def format_item(item: ReviewItem, *, max_links: int = 6) -> list[str]:
             lines.append(f"    {page.guidelines_summary}")
     lines.append(
         f"  Observed: {p.observed_dofollow} dofollow / {p.observed_nofollow} nofollow "
-        f"(ratio {ratio}) in {len(item.articles)} sample articles"
+        f"domains (ratio {ratio}) in {len(item.articles)} sample articles; "
+        f"raw links {p.raw_dofollow} / {p.raw_nofollow}"
     )
     for art in item.articles:
         lines.append(

@@ -3,7 +3,8 @@
 Status handling follows RFC 9309:
 - 2xx: parse the rules;
 - 4xx (except 429): "unavailable" -> everything may be crawled;
-- 429, 5xx, network errors: "unreachable" -> nothing may be crawled now.
+- 429, 5xx, timeouts, network errors: "unreachable" -> nothing may be crawled now; the site
+  is retried later.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from protego import Protego
+
+from prospector.crawler.netguard import PrivateAddressError
 
 ROBOTS_MAX_BYTES = 500 * 1024
 
@@ -83,6 +86,8 @@ class RobotsCache:
     async def _load(self, origin: str) -> RobotsPolicy:
         try:
             status, body = await self._fetch_raw(origin + "/robots.txt")
+        except PrivateAddressError:
+            raise  # not a temporary problem: the caller must not retry
         except Exception as exc:  # network error = unreachable
             return RobotsPolicy(origin, unreachable_reason=f"robots.txt unreachable ({exc})")
         if 200 <= status < 300:

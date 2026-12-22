@@ -1,14 +1,21 @@
 """Final label and confidence.
 
 Label:
-- observed links: ratio >= dofollow_threshold -> dofollow; <= nofollow_threshold ->
+- 3+ observed links: ratio >= dofollow_threshold -> dofollow; <= nofollow_threshold ->
   nofollow; in between -> mixed;
-- no observed links: the stated policy (sponsored / ugc count as nofollow), else unknown.
+- fewer than 3 observed links count as "not observed": the stated policy (sponsored / ugc
+  count as nofollow), else unknown.
 
-Confidence:
-- stated and observed agree with 10+ links -> 0.9 (fewer links -> 0.7);
-- observed only -> 0.6;  stated only -> 0.4;  nothing -> 0.0;
-- they disagree -> trust observed, 0.5, needs_review.
+"Links" are unique external domains per article (see ``observed.py``).
+
+Confidence                       10+ links   3-9 links
+- stated and observed agree         0.9        0.75
+- observed only                     0.7        0.6
+- they disagree (trust observed)    0.5        0.5     ``mixed`` always disagrees
+- stated only                       0.4
+- nothing                           0.0
+
+needs_review: confidence below 0.6, or they disagree.
 """
 
 from __future__ import annotations
@@ -20,13 +27,15 @@ from prospector.classifier.stated import StatedResult
 from prospector.config import ClassifierConfig
 from prospector.storage.models import FinalLabel, StatedPolicy
 
-AGREE_MIN_LINKS = 10
+MANY_LINKS = 10
 CONF_AGREE = 0.9
-CONF_AGREE_FEW_LINKS = 0.7
-CONF_OBSERVED_ONLY = 0.6
+CONF_AGREE_FEW_LINKS = 0.75
+CONF_OBSERVED_ONLY = 0.7
+CONF_OBSERVED_ONLY_FEW_LINKS = 0.6
 CONF_DISAGREE = 0.5
 CONF_STATED_ONLY = 0.4
 CONF_NOTHING = 0.0
+REVIEW_BELOW = 0.6
 
 _STATED_AS_LABEL = {
     StatedPolicy.DOFOLLOW: FinalLabel.DOFOLLOW,
@@ -53,6 +62,8 @@ class Classification:
             "observed_dofollow": self.observed.dofollow,
             "observed_nofollow": self.observed.nofollow,
             "observed_ratio": self.observed.ratio,
+            "raw_dofollow": self.observed.raw_dofollow,
+            "raw_nofollow": self.observed.raw_nofollow,
             "final_label": self.label,
             "confidence": self.confidence,
             "needs_review": self.needs_review,
@@ -73,29 +84,27 @@ def classify(
     cfg = cfg or ClassifierConfig()
     stated_label = _STATED_AS_LABEL.get(stated.policy)
 
+    def result(label: FinalLabel, confidence: float, reason: str) -> Classification:
+        review = confidence < REVIEW_BELOW
+        return Classification(stated, observed, label, confidence, review, reason)
+
     if observed.ratio is None:
+        seen = f"{observed.total} observed link(s), too few to judge"
         if stated_label is None:
-            return Classification(
-                stated, observed, FinalLabel.UNKNOWN, CONF_NOTHING, False,
-                "no observed links and no stated policy",
-            )  # fmt: skip
-        return Classification(
-            stated, observed, stated_label, CONF_STATED_ONLY, False,
-            f"stated only ({stated.policy.value})",
-        )  # fmt: skip
+            return result(FinalLabel.UNKNOWN, CONF_NOTHING, f"no stated policy; {seen}")
+        return result(
+            stated_label, CONF_STATED_ONLY, f"stated only ({stated.policy.value}); {seen}"
+        )
 
     label = label_from_ratio(observed.ratio, cfg)
-    seen = f"{observed.dofollow}/{observed.total} body links dofollow"
+    seen = f"{observed.dofollow}/{observed.total} linked domains dofollow"
+    many = observed.total >= MANY_LINKS
     if stated_label is None:
-        return Classification(
-            stated, observed, label, CONF_OBSERVED_ONLY, False, f"observed only: {seen}"
-        )
+        conf = CONF_OBSERVED_ONLY if many else CONF_OBSERVED_ONLY_FEW_LINKS
+        return result(label, conf, f"observed only: {seen}")
     if stated_label == label:
-        conf = CONF_AGREE if observed.total >= AGREE_MIN_LINKS else CONF_AGREE_FEW_LINKS
-        return Classification(
-            stated, observed, label, conf, False, f"stated and observed agree: {seen}"
-        )
-    return Classification(
-        stated, observed, label, CONF_DISAGREE, True,
-        f"stated {stated.policy.value} but observed {label.value}: {seen}",
-    )  # fmt: skip
+        conf = CONF_AGREE if many else CONF_AGREE_FEW_LINKS
+        return result(label, conf, f"stated and observed agree: {seen}")
+    return result(
+        label, CONF_DISAGREE, f"stated {stated.policy.value} but observed {label.value}: {seen}"
+    )

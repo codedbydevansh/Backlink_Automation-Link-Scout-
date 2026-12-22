@@ -14,7 +14,7 @@ from prospector.discovery.providers import (
     SearchProviderError,
     SerpApiProvider,
 )
-from prospector.discovery.providers.serpapi import SERPAPI_URL
+from prospector.discovery.providers.serpapi import ACCOUNT_URL, SERPAPI_URL, parse_response
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "serpapi"
 KEY = "test-secret-key-123"
@@ -177,14 +177,36 @@ async def test_other_4xx_not_retried(provider, sleeper) -> None:
 
 
 @respx.mock
-async def test_custom_page_size_sends_num(sleeper) -> None:
+async def test_pages_by_ten_and_never_sends_num(provider) -> None:
+    """Google ignores ``num``; SerpApi documents start = 0, 10, 20."""
     route = respx.get(SERPAPI_URL).mock(return_value=httpx.Response(200, json={}))
-    async with httpx.AsyncClient() as client:
-        p = SerpApiProvider(KEY, client=client, sleep=sleeper, results_per_page=20)
-        page = await p.search("q", page=3)
+    page = await provider.search("q", page=3)
     params = route.calls.last.request.url.params
-    assert params["num"] == "20" and params["start"] == "40"
+    assert params["start"] == "20" and "num" not in params
     assert page.results == []
+
+
+@respx.mock
+async def test_remaining_searches_returns_only_the_number(provider, caplog) -> None:
+    respx.get(ACCOUNT_URL).respond(
+        json={"api_key": KEY, "account_email": "me@corp.com", "total_searches_left": 241}
+    )
+    with caplog.at_level("DEBUG"):
+        assert await provider.remaining_searches() == 241
+    assert KEY not in caplog.text and "me@corp.com" not in caplog.text
+
+
+@respx.mock
+async def test_raw_response_has_no_key(provider) -> None:
+    body = {
+        "api_key": KEY,
+        "search_metadata": {"json_endpoint": f"https://serpapi.com/x.json?api_key={KEY}"},
+        "organic_results": [{"link": "https://a.com/"}],
+    }
+    respx.get(SERPAPI_URL).respond(json=body)
+    page = await provider.search("q")
+    assert KEY not in json.dumps(page.raw)
+    assert parse_response(page.raw).results == page.results  # a saved copy can be replayed
 
 
 async def test_rejects_empty_key_and_bad_page(provider) -> None:

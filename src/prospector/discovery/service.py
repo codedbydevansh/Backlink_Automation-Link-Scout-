@@ -2,9 +2,10 @@
 
 Money guards:
 - a (query, provider, page) already run this calendar month is never paid for again;
-- no request is sent once this month's request count reaches ``search.monthly_budget``;
-- each paid request is recorded in its own committed transaction, so a crash never
-  "forgets" a request that was billed.
+- no request is sent once this month's request count reaches ``search.monthly_budget``, or
+  once the account itself has no searches left;
+- each paid request is recorded together with the sites it found, in one committed
+  transaction, so neither a crash nor an exhausted quota loses results that were billed.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from prospector.config import AppConfig
 from prospector.discovery.blocklist import Blocklist
 from prospector.discovery.providers.base import (
     FatalProviderError,
+    SearchPage,
     SearchProvider,
     SearchProviderError,
 )
@@ -33,12 +35,48 @@ from prospector.storage.repositories import Repos
 
 log = structlog.get_logger(__name__)
 
+# robots.txt, their terms or a 401/403 ruled these out: never queued again automatically
+RULED_OUT = {SiteStatus.SKIPPED.value, SiteStatus.BLOCKED.value}
+
 
 @dataclass(frozen=True)
 class Candidate:
     value: str
     niche: str | None
     source: str
+
+
+@dataclass(frozen=True)
+class SearchPlan:
+    """What a discovery run may cost, before anything is sent."""
+
+    queries: int
+    max_pages: int
+    already_run: int  # pages of these queries already paid for this month
+    budget_left: int
+    account_left: int | None  # None: unknown
+
+    @property
+    def planned(self) -> int:
+        """Most searches this run could need if nothing stopped it."""
+        return self.queries * self.max_pages - self.already_run
+
+    @property
+    def limit(self) -> int:
+        """Most searches this run will really send."""
+        limits = [self.planned, self.budget_left]
+        if self.account_left is not None:
+            limits.append(self.account_left)
+        return max(0, min(limits))
+
+    def lines(self) -> list[str]:
+        account = "unknown" if self.account_left is None else self.account_left
+        return [
+            f"planned searches:    up to {self.planned} ({self.queries} queries x "
+            f"{self.max_pages} pages, {self.already_run} already run this month)",
+            f"searches allowed:    {self.limit} (monthly budget left {self.budget_left}, "
+            f"account has left: {account})",
+        ]
 
 
 @dataclass
@@ -56,6 +94,7 @@ class DiscoveryReport:
     duplicates: int = 0
     blocked: int = 0
     recently_crawled: int = 0
+    ruled_out: int = 0
     new_sites: int = 0
     requeued_sites: int = 0
     already_queued: int = 0
@@ -70,7 +109,8 @@ class DiscoveryReport:
             + ("  (EXHAUSTED)" if self.budget_exhausted else ""),
             f"search results:      {self.results_seen}   seeds: {self.seeds_seen}",
             f"dropped:             invalid {self.invalid}, blocklisted {self.blocked}, "
-            f"duplicates {self.duplicates}, crawled recently {self.recently_crawled}",
+            f"duplicates {self.duplicates}, crawled recently {self.recently_crawled}, "
+            f"skipped before {self.ruled_out}",
             f"websites:            new {self.new_sites}, re-queued {self.requeued_sites}, "
             f"already new {self.already_queued}",
             f"provider errors:     {self.provider_errors}",
@@ -93,20 +133,67 @@ class DiscoveryService:
         self.run_id = run_id
         self.clock = clock
         self.blocklist = Blocklist(config.blocklist)
+        self._seen: set[str] = set()  # domains handled in this run
 
     # ------------------------------------------------------------------- run
 
-    async def run(self, niche: str | None = None, seeds: Iterable[Seed] = ()) -> DiscoveryReport:
-        niches = [niche] if niche else list(self.config.niches)
-        queries = build_queries(niches, self.config.footprints)
+    def queries(self, niche: str | None = None) -> list[QuerySpec]:
+        return build_queries([niche] if niche else self.config.niches, self.config.footprints)
+
+    async def plan(self, niche: str | None = None) -> SearchPlan:
+        """Costs nothing: asks the database and the provider's free account endpoint."""
+        queries = self.queries(niche)
+        search = self.config.search
+        with session_scope(self.factory) as s:
+            repo = Repos(s).search_queries
+            now, provider = self.clock(), self.provider.name
+            used = repo.count_this_cycle(provider, now=now)
+            already = sum(self._pages_done(repo, q.query, now) for q in queries)
+        return SearchPlan(
+            queries=len(queries),
+            max_pages=search.max_pages,
+            already_run=already,
+            budget_left=max(0, search.monthly_budget - used),
+            account_left=await self._account_left(),
+        )
+
+    async def _account_left(self) -> int | None:
+        try:
+            return await self.provider.remaining_searches()
+        except FatalProviderError:
+            raise
+        except SearchProviderError as exc:  # the monthly budget still applies
+            log.warning("discovery.account_check_failed", error=str(exc))
+            return None
+
+    def _pages_done(self, repo, query: str, now: datetime) -> int:
+        """Pages of ``query`` that need no new search: run already, or past the last page."""
+        for page in range(1, self.config.search.max_pages + 1):
+            row = repo.find_this_cycle(query, self.provider.name, page, now=now)
+            if row is None:
+                return page - 1
+            if not row.has_more:
+                break
+        return self.config.search.max_pages
+
+    async def run(
+        self,
+        niche: str | None = None,
+        seeds: Iterable[Seed] = (),
+        plan: SearchPlan | None = None,
+    ) -> DiscoveryReport:
+        plan = plan or await self.plan(niche)
+        log.info("discovery.planned", planned=plan.planned, allowed=plan.limit)
+        queries = self.queries(niche)
         report = DiscoveryReport(
             queries_planned=len(queries), budget_limit=self.config.search.monthly_budget
         )
 
         candidates = [Candidate(s.value, s.niche or niche, s.source) for s in seeds]
         report.seeds_seen = len(candidates)
-        candidates += await self._search(queries, report)
-        self._store(candidates, report)
+        with session_scope(self.factory) as s:
+            self._store(s, candidates, report)
+        await self._search(queries, report, plan)
 
         with session_scope(self.factory) as s:
             report.budget_used = Repos(s).search_queries.count_this_cycle(
@@ -117,10 +204,10 @@ class DiscoveryService:
 
     # ---------------------------------------------------------------- search
 
-    async def _search(self, queries: list[QuerySpec], report: DiscoveryReport) -> list[Candidate]:
-        found: list[Candidate] = []
+    async def _search(
+        self, queries: list[QuerySpec], report: DiscoveryReport, plan: SearchPlan
+    ) -> None:
         provider = self.provider.name
-        per_page = self.config.search.results_per_query
         budget = self.config.search.monthly_budget
 
         for spec in queries:
@@ -132,13 +219,21 @@ class DiscoveryService:
                     used = repo.count_this_cycle(provider, now=now)
                 if cached is not None:
                     report.requests_cached += 1
-                    if cached.results_count < per_page:
+                    if not cached.has_more:
                         break  # that run reached the last page
                     continue
-                if used >= budget:
+                account_empty = (
+                    plan.account_left is not None and report.requests_sent >= plan.account_left
+                )
+                if used >= budget or account_empty:
                     report.budget_exhausted = True
-                    log.warning("discovery.budget_exhausted", used=used, budget=budget)
-                    return found
+                    log.warning(
+                        "discovery.budget_exhausted",
+                        used=used,
+                        budget=budget,
+                        account_empty=account_empty,
+                    )
+                    return
 
                 started = time.monotonic()
                 try:
@@ -151,18 +246,37 @@ class DiscoveryService:
                     self._log_search(spec, page, "error", started, error=str(exc))
                     break
                 report.requests_sent += 1
-                report.results_seen += len(result.results)
-                with session_scope(self.factory) as s:
-                    Repos(s).search_queries.record(
-                        spec.query, provider, page, len(result.results), run_at=now
-                    )
+                self.store_page(spec, page, result, report)
                 self._log_search(spec, page, "ok", started)
-                found += [
-                    Candidate(r.url, spec.niche, f"search:{provider}") for r in result.results
-                ]
-                if not result.has_more or len(result.results) < per_page:
+                if not result.has_more:
                     break
-        return found
+
+    def store_page(
+        self, spec: QuerySpec, page: int, result: SearchPage, report: DiscoveryReport
+    ) -> None:
+        """Record a paid search and the sites it found, together or not at all."""
+        with session_scope(self.factory) as s:
+            Repos(s).search_queries.record(
+                spec.query,
+                self.provider.name,
+                page,
+                len(result.results),
+                run_at=self.clock(),
+                has_more=result.has_more,
+            )
+            self._store_results(s, spec, result, report)
+
+    def store_results(self, spec: QuerySpec, result: SearchPage, report: DiscoveryReport) -> None:
+        """Sites from a saved response: nothing was paid, so no search is recorded."""
+        with session_scope(self.factory) as s:
+            self._store_results(s, spec, result, report)
+
+    def _store_results(
+        self, s: Session, spec: QuerySpec, result: SearchPage, report: DiscoveryReport
+    ) -> None:
+        source = f"search:{self.provider.name}"
+        report.results_seen += len(result.results)
+        self._store(s, [Candidate(r.url, spec.niche, source) for r in result.results], report)
 
     def _log_search(
         self, spec: QuerySpec, page: int, status: str, started: float, error: str | None = None
@@ -187,13 +301,13 @@ class DiscoveryService:
 
     # ----------------------------------------------------------------- store
 
-    def _store(self, candidates: list[Candidate], report: DiscoveryReport) -> None:
+    def _store(self, s: Session, candidates: list[Candidate], report: DiscoveryReport) -> None:
         unique: dict[str, Candidate] = {}
         for c in candidates:
             domain = try_normalise_domain(c.value)
             if domain is None:
                 report.invalid += 1
-            elif domain in unique:
+            elif domain in unique or domain in self._seen:
                 report.duplicates += 1
             elif self.blocklist.is_blocked(domain):
                 report.blocked += 1
@@ -202,27 +316,28 @@ class DiscoveryService:
         if not unique:
             return
 
-        now = self.clock()
-        with session_scope(self.factory) as s:
-            repos = Repos(s)
-            recent = repos.websites.recently_crawled(
-                unique, self.config.crawl.recrawl_after_days, now=now
-            )
-            for domain, cand in unique.items():
-                existing = repos.websites.get(domain)
-                if existing is None:
-                    repos.websites.upsert(domain, niche=cand.niche, status=SiteStatus.NEW)
-                    report.new_sites += 1
-                    continue
-                if not existing.niche and cand.niche:
-                    repos.websites.upsert(domain, niche=cand.niche)
-                if domain in recent:
-                    report.recently_crawled += 1
-                elif existing.status == SiteStatus.NEW:
-                    report.already_queued += 1
-                else:
-                    repos.websites.set_status(existing.id, SiteStatus.NEW, skip_reason=None)
-                    report.requeued_sites += 1
+        self._seen.update(unique)
+        repos = Repos(s)
+        recent = repos.websites.recently_crawled(
+            unique, self.config.crawl.recrawl_after_days, now=self.clock()
+        )
+        for domain, cand in unique.items():
+            existing = repos.websites.get(domain)
+            if existing is None:
+                repos.websites.upsert(domain, niche=cand.niche, status=SiteStatus.NEW)
+                report.new_sites += 1
+                continue
+            if not existing.niche and cand.niche:
+                repos.websites.upsert(domain, niche=cand.niche)
+            if existing.status in RULED_OUT:
+                report.ruled_out += 1
+            elif domain in recent:
+                report.recently_crawled += 1
+            elif existing.status == SiteStatus.NEW:
+                report.already_queued += 1
+            else:
+                repos.websites.set_status(existing.id, SiteStatus.NEW, skip_reason=None)
+                report.requeued_sites += 1
 
 
 def _public(report: DiscoveryReport) -> dict:

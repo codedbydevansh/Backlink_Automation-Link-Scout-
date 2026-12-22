@@ -7,7 +7,8 @@
 # Local development only needs:  docker compose up -d postgres redis
 #
 # The project folder is mounted read-only at /workspace (config.yaml, seeds.csv);
-# exports go to ./exports, backups to ./backups. Secrets come from .env.
+# exports go to ./exports, backups to ./backups, smoke-test files to ./data (all
+# git-ignored). Secrets come from .env.
 
 x-app: &app
   build:
@@ -20,9 +21,11 @@ x-app: &app
   environment:
     DATABASE_URL: postgresql+psycopg://prospector:${POSTGRES_PASSWORD:-prospector}@postgres:5432/prospector
     REDIS_URL: redis://redis:6379/0
+    PROSPECTOR_DATA_DIR: /data
   volumes:
     - .:/workspace:ro
     - ./exports:/exports
+    - ./data:/data
   extra_hosts:
     - "host.docker.internal:host-gateway"  # OLLAMA_URL=http://host.docker.internal:11434
   restart: unless-stopped
@@ -35,7 +38,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prospector}
       POSTGRES_DB: prospector
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"  # not 5432: often taken by another Postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -48,7 +51,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]  # queued jobs survive a restart
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-56379}:6379"
     volumes:
       - redisdata:/data
     healthcheck:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -26,6 +27,9 @@ from prospector.discovery.providers.base import (
 from prospector.http_utils import parse_retry_after
 
 SERPAPI_URL = "https://serpapi.com/search.json"
+ACCOUNT_URL = "https://serpapi.com/account.json"  # free: does not use up a search
+# Google shows about 10 organic results per page and ignores ``num``; SerpApi documents
+# ``start`` as 0, 10, 20... Every page is one paid search.
 GOOGLE_PAGE_SIZE = 10
 
 # httpx logs full request URLs at INFO, which would include api_key.
@@ -45,7 +49,6 @@ class SerpApiProvider(SearchProvider):
         self,
         api_key: str,
         *,
-        results_per_page: int = GOOGLE_PAGE_SIZE,
         timeout: float = 20,
         max_retries: int = 3,
         backoff_base: float = 2.0,
@@ -57,7 +60,6 @@ class SerpApiProvider(SearchProvider):
         if not api_key:
             raise ValueError("SerpAPI key is empty")
         self._key = api_key
-        self.results_per_page = results_per_page
         self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_base = backoff_base
@@ -79,12 +81,21 @@ class SerpApiProvider(SearchProvider):
         params: dict[str, Any] = {
             "engine": self.engine,
             "q": query,
-            "start": (page - 1) * self.results_per_page,
+            "start": (page - 1) * GOOGLE_PAGE_SIZE,
             "api_key": self._key,
         }
-        if self.results_per_page != GOOGLE_PAGE_SIZE:
-            params["num"] = self.results_per_page
+        return self.parse(await self._with_retries(SERPAPI_URL, params))
 
+    async def remaining_searches(self) -> int | None:
+        """From the free account endpoint. The response holds the API key: only the number
+        leaves this method, and the response is never logged or stored."""
+        data = await self._with_retries(ACCOUNT_URL, {"api_key": self._key})
+        left = data.get("total_searches_left")
+        return int(left) if isinstance(left, (int, float)) else None
+
+    # ----------------------------------------------------------------- helpers
+
+    async def _with_retries(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         retrying = AsyncRetrying(
             stop=stop_after_attempt(self.max_retries + 1),
             wait=self._wait,
@@ -95,13 +106,11 @@ class SerpApiProvider(SearchProvider):
         try:
             async for attempt in retrying:
                 with attempt:
-                    data = await self._request(params)
+                    return await self._request(url, params)
         except _Retryable as exc:
             cls = RateLimitedError if "429" in str(exc) else SearchProviderError
             raise cls(f"SerpAPI: {exc} (after {self.max_retries + 1} attempts)") from None
-        return self._parse(data)
-
-    # ----------------------------------------------------------------- helpers
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _wait(self, retry_state) -> float:
         exc = retry_state.outcome.exception() if retry_state.outcome else None
@@ -109,9 +118,9 @@ class SerpApiProvider(SearchProvider):
             return min(exc.retry_after, self.max_backoff)
         return min(self.backoff_base**retry_state.attempt_number, self.max_backoff)
 
-    async def _request(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def _request(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
-            resp = await self._client.get(SERPAPI_URL, params=params, timeout=self.timeout)
+            resp = await self._client.get(url, params=params, timeout=self.timeout)
         except httpx.TimeoutException:
             raise _Retryable("request timed out") from None
         except httpx.TransportError as exc:
@@ -149,20 +158,33 @@ class SerpApiProvider(SearchProvider):
             raise SearchProviderError(f"SerpAPI error: {error}")
         return data
 
-    @staticmethod
-    def _parse(data: dict[str, Any]) -> SearchPage:
-        results: list[SearchResult] = []
-        for item in data.get("organic_results") or []:
-            link = item.get("link")
-            if not link:
-                continue
-            results.append(
-                SearchResult(
-                    url=link,
-                    title=item.get("title") or "",
-                    snippet=item.get("snippet") or "",
-                    position=item.get("position"),
-                )
+    def _redact(self, value: Any) -> Any:
+        """Remove the API key wherever it appears, so the response can be saved."""
+        if isinstance(value, dict):
+            return {k: self._redact(v) for k, v in value.items() if k.lower() != "api_key"}
+        if isinstance(value, list):
+            return [self._redact(v) for v in value]
+        return value.replace(self._key, "REDACTED") if isinstance(value, str) else value
+
+    def parse(self, data: dict[str, Any]) -> SearchPage:
+        page = parse_response(data)
+        return replace(page, raw=self._redact(data))
+
+
+def parse_response(data: dict[str, Any]) -> SearchPage:
+    """Organic results of a (live or saved) SerpAPI response."""
+    results: list[SearchResult] = []
+    for item in data.get("organic_results") or []:
+        link = item.get("link")
+        if not link:
+            continue
+        results.append(
+            SearchResult(
+                url=link,
+                title=item.get("title") or "",
+                snippet=item.get("snippet") or "",
+                position=item.get("position"),
             )
-        pagination = data.get("serpapi_pagination") or data.get("pagination") or {}
-        return SearchPage(results=results, has_more=bool(pagination.get("next")) and bool(results))
+        )
+    pagination = data.get("serpapi_pagination") or data.get("pagination") or {}
+    return SearchPage(results=results, has_more=bool(pagination.get("next")) and bool(results))

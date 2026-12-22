@@ -1,7 +1,8 @@
 """Sentry error reporting, only when SENTRY_DSN is set.
 
-No personal data is sent (send_default_pii=False) and local variables are not attached,
-so the SerpAPI key or contact email held in a variable never leaves the machine.
+No personal data is sent: user info, cookies, headers, bodies, URL query strings and local
+variables are switched off, so the SerpAPI key (a query parameter) or the contact email
+(in the User-Agent) never leaves the machine.
 """
 
 from __future__ import annotations
@@ -33,6 +34,29 @@ def _scrub(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | Non
     return event
 
 
+DATA_COLLECTION: dict[str, Any] = {
+    "user_info": False,
+    "cookies": {"mode": "off"},
+    "http_headers": {"request": {"mode": "off"}, "response": {"mode": "off"}},
+    "http_bodies": [],
+    "url_query_params": {"mode": "off"},
+    "database_query_data": False,
+    "queues": False,
+    "stack_frame_variables": False,
+}
+
+
+def _scrub_breadcrumb(crumb: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
+    """Keep only host and path of requested URLs: the query string can hold the API key."""
+    data = crumb.get("data")
+    if isinstance(data, dict):
+        data = {k: v for k, v in data.items() if k not in ("http.query", "http.fragment")}
+        if isinstance(data.get("url"), str):
+            data["url"] = data["url"].split("?", 1)[0]
+        crumb["data"] = data
+    return crumb
+
+
 def init_sentry(dsn: str | None, *, environment: str | None = None, sdk: Any = None) -> bool:
     """Returns True when Sentry was initialised."""
     if not dsn:
@@ -43,11 +67,11 @@ def init_sentry(dsn: str | None, *, environment: str | None = None, sdk: Any = N
         dsn=dsn,
         environment=environment or os.environ.get("PROSPECTOR_ENV", "production"),
         release=f"backlink-prospector@{__version__}",
-        send_default_pii=False,
-        include_local_variables=False,
+        data_collection=DATA_COLLECTION,
         max_breadcrumbs=50,
         traces_sample_rate=0.0,
         before_send=_scrub,
+        before_breadcrumb=_scrub_breadcrumb,
     )
     return True
 

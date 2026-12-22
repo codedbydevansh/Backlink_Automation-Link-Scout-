@@ -4,6 +4,9 @@ Counts only external links in the article body (and the author bio inside it): n
 header, footer, sidebar, comment and social links, and same-site links, are excluded
 by the article extractor's zones. A link is nofollow if its rel contains nofollow,
 sponsored or ugc; a page-level meta robots / X-Robots-Tag nofollow makes them all nofollow.
+
+Each external domain counts once per article, so one article with 20 links to the same
+site cannot decide the label. The raw link counts are kept next to it.
 """
 
 from __future__ import annotations
@@ -13,12 +16,16 @@ from dataclasses import dataclass
 
 from prospector.extractors.articles import BODY_ZONES, ArticleData
 
+MIN_LINKS = 3  # fewer than this is no evidence: treated as not observed
+
 
 @dataclass(frozen=True)
 class ObservedResult:
-    dofollow: int = 0
+    dofollow: int = 0  # unique external domains per article, summed over articles
     nofollow: int = 0
     articles: int = 0  # articles that had at least one counted link
+    raw_dofollow: int = 0  # every counted link, repeats included
+    raw_nofollow: int = 0
 
     @property
     def total(self) -> int:
@@ -26,22 +33,25 @@ class ObservedResult:
 
     @property
     def ratio(self) -> float | None:
-        """Share of dofollow links; None when nothing was observed."""
-        return self.dofollow / self.total if self.total else None
+        """Share of dofollow domains; None when too little was observed to judge."""
+        return self.dofollow / self.total if self.total >= MIN_LINKS else None
 
 
 def observed_policy(articles: Iterable[ArticleData]) -> ObservedResult:
-    dofollow = nofollow = with_links = 0
+    dofollow = nofollow = with_links = raw_dofollow = raw_nofollow = 0
     for article in articles:
-        total, do, no = article.counts(BODY_ZONES)
+        total, do, no = article.domain_counts(BODY_ZONES)
         dofollow += do
         nofollow += no
         with_links += total > 0
-    return ObservedResult(dofollow, nofollow, with_links)
+        _, do, no = article.counts(BODY_ZONES)
+        raw_dofollow += do
+        raw_nofollow += no
+    return ObservedResult(dofollow, nofollow, with_links, raw_dofollow, raw_nofollow)
 
 
 def observed_from_counts(rows: Iterable[tuple[int, int]]) -> ObservedResult:
-    """Same, from stored (dofollow_links, nofollow_links) sample_articles rows."""
+    """Same, from stored (dofollow_domains, nofollow_domains) sample_articles rows."""
     dofollow = nofollow = with_links = 0
     for do, no in rows:
         dofollow += do

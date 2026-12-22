@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup
 
-from prospector.crawler.html import soup_of, visible_text
+from prospector.crawler.html import safe_urljoin, soup_of, visible_text
 from prospector.domain_utils import try_normalise_domain
 from prospector.extractors.text import text_sentences
 from prospector.storage.models import ContactType
@@ -41,13 +41,25 @@ OBFUSCATED_RE = re.compile(
 )
 _DOT_SPLIT = re.compile(_DOT, re.I)
 _BAD_TLD = {"png", "jpg", "jpeg", "gif", "webp", "svg", "css", "js", "ico", "bmp", "tif"}
+# "\u003einfo@site.com" / "%20info@site.com" left over from escaped markup
+_ESCAPE_PREFIX = re.compile(r"^(?:u00[0-9a-f]{2}|%[0-9a-f]{2})+", re.I)
+_TRACKING_LOCAL = re.compile(
+    r"^([0-9a-f]{16,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"pixel|track(ing|er)?|beacon|open|click)$",
+    re.I,
+)
+_TRACKING_HOST = re.compile(
+    r"^(track(ing|er)?|pixel|click|open|beacon|bounces?|email-?track\w*)\d*\.", re.I
+)
+_IMAGE_SCALE_HOST = re.compile(r"^\d+(\.\d+)?x\.", re.I)  # icon@2x.site.com
 _JUNK_LOCAL = re.compile(
     r"^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|example|test|user|"
-    r"your-?(name|email)|name|email|someone|john\.?doe|jane\.?doe)$",
+    r"your-?\.?_?(name|email|mail|address)|you|name|email|username|someone|john\.?doe|jane\.?doe)$",
     re.I,
 )
 _JUNK_HOST = re.compile(
     r"(^|\.)(example\.(com|org|net)|domain\.com|email\.com|yourdomain\.com|yoursite\.com|"
+    r"yourcompany\.com|"
     r"sentry\.io|sentry-next\.wixpress\.com|wixpress\.com|wix\.com|w3\.org|schema\.org|"
     r"godaddy\.com|cloudflare\.com)$",
     re.I,
@@ -139,6 +151,8 @@ def _valid_email(email: str) -> bool:
     local, _, host = email.rpartition("@")
     tld = host.rsplit(".", 1)[-1].lower()
     if not local or tld in _BAD_TLD or _JUNK_LOCAL.match(local) or _JUNK_HOST.search(host):
+        return False
+    if _TRACKING_LOCAL.match(local) or _TRACKING_HOST.match(host) or _IMAGE_SCALE_HOST.match(host):
         return False
     return try_normalise_domain(host) is not None
 
@@ -247,8 +261,8 @@ def _embedded_forms(soup: BeautifulSoup, base_url: str) -> list[str]:
     for tag in soup.find_all(["iframe", "a"]):
         src = tag.get("src") or tag.get("href") or ""
         if any(host in src for host in _FORM_HOSTS):
-            urls.append(urljoin(base_url, src.strip()).split("#")[0])
-    return urls
+            urls.append(safe_urljoin(base_url, src).split("#")[0])
+    return [u for u in urls if u]
 
 
 def _editor_names(text: str) -> list[str]:
@@ -290,7 +304,7 @@ def extract_contacts(domain: str, pages: dict[str, tuple[str, str]]) -> list[Fou
         explicit_page = role in ("contact", "guidelines")
 
         for email, context, from_mailto in _emails_with_context(soup_of(html)):
-            email = email.strip().strip(".").lower()
+            email = _ESCAPE_PREFIX.sub("", email.strip()).strip(".").lower()
             if not EMAIL_RE.fullmatch(email) or not _valid_email(email):
                 continue
             if not _same_site(email, domain):
@@ -305,7 +319,7 @@ def extract_contacts(domain: str, pages: dict[str, tuple[str, str]]) -> list[Fou
             for form_url in _embedded_forms(soup, url):
                 add(ContactType.FORM, form_url, url)
 
-        links = (urljoin(url, a["href"]) for a in soup.find_all("a", href=True))
+        links = (safe_urljoin(url, a["href"]) for a in soup.find_all("a", href=True))
         for profile in filter(None, map(_social, links)):
             if sum(c.type == ContactType.SOCIAL for c in results) >= MAX_SOCIALS:
                 break

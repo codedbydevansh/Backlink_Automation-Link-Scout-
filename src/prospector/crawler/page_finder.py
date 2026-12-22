@@ -7,11 +7,11 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from prospector.crawler.html import absolute_links, origin, soup_of
+from prospector.crawler.html import absolute_links, origin, safe_urljoin, soup_of
 from prospector.domain_utils import is_same_site
 
 # role -> (url pattern, anchor-text pattern)
@@ -120,8 +120,8 @@ def feed_links(soup: BeautifulSoup, base_url: str) -> list[str]:
         rel = " ".join(link.get("rel", [])).lower()
         typ = (link.get("type") or "").lower()
         if "alternate" in rel and ("rss" in typ or "atom" in typ):
-            url = urljoin(base_url, link["href"])
-            if url not in out and "comments" not in url:
+            url = safe_urljoin(base_url, link["href"])
+            if url and url not in out and "comments" not in url:
                 out.append(url)
     return out
 

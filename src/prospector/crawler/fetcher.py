@@ -6,7 +6,8 @@ Every request:
 3. is retried with exponential backoff on timeouts, 429 and 5xx, honouring Retry-After;
 4. is logged through ``log`` (-> crawl_log).
 
-Pages are capped per site (``max_pages``) and in size (``max_bytes``).
+Pages are capped per site (``max_pages``) and in size (``max_bytes``). Connections to
+non-public addresses are refused by the transport (see ``netguard.py``).
 """
 
 from __future__ import annotations
@@ -17,15 +18,21 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Protocol
-from urllib.parse import urljoin
 
 import httpx
 from bs4 import UnicodeDammit
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt
 
+from prospector.crawler.html import safe_urljoin
 from prospector.crawler.js_fallback import looks_js_rendered
+from prospector.crawler.netguard import PrivateAddressError
 from prospector.crawler.rate_limiter import DomainRateLimiter
-from prospector.crawler.robots import RobotsCache, RobotsPolicy, RobotsUnavailableError
+from prospector.crawler.robots import (
+    ROBOTS_MAX_BYTES,
+    RobotsCache,
+    RobotsPolicy,
+    RobotsUnavailableError,
+)
 from prospector.domain_utils import is_same_site, try_normalise_domain
 from prospector.http_utils import parse_retry_after
 
@@ -91,8 +98,8 @@ class FetchedPage:
 
 
 class RobotsDisallowedError(Exception):
-    def __init__(self, url: str) -> None:
-        super().__init__(f"robots.txt disallows {url} for {ROBOTS_TOKEN}")
+    def __init__(self, url: str, reason: str | None = None) -> None:
+        super().__init__(reason or f"robots.txt disallows {url} for {ROBOTS_TOKEN}")
         self.url = url
 
 
@@ -101,12 +108,18 @@ class PageBudgetExceededError(Exception):
 
 
 class FetchError(Exception):
-    """Network failure that survived all retries."""
+    """No usable response. ``temporary``: network trouble that survived all retries, worth
+    trying again later; otherwise (redirect loop, broken response, private address) not."""
 
-    def __init__(self, url: str, reason: str) -> None:
+    def __init__(self, url: str, reason: str, *, temporary: bool = True) -> None:
         super().__init__(f"{url}: {reason}")
         self.url = url
         self.reason = reason
+        self.temporary = temporary
+
+
+class NonPublicAddressError(FetchError):
+    """The site points at a private, loopback or link-local address."""
 
 
 class _Retryable(Exception):
@@ -142,7 +155,9 @@ class Fetcher:
         max_pages: int = 25,
         timeout: float = 20,
         max_bytes: int = MAX_BYTES,
+        max_crawl_delay: float | None = None,
         renderer: Renderer | None = None,
+        on_page: Callable[[str, FetchedPage], None] | None = None,
         log: FetchLog = _no_log,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         backoff_base: float = 2.0,
@@ -155,7 +170,9 @@ class Fetcher:
         self.max_pages = max_pages
         self.timeout = timeout
         self.max_bytes = max_bytes
+        self.max_crawl_delay = max_crawl_delay
         self.renderer = renderer
+        self.on_page = on_page
         self.log = log
         self._sleep = sleep
         self.backoff_base = backoff_base
@@ -169,18 +186,32 @@ class Fetcher:
         started = time.monotonic()
         await self.limiter.wait(self._key(url))
         try:
-            resp = await self.client.get(
-                url, headers=self._headers(), timeout=self.timeout, follow_redirects=True
-            )
-        except httpx.HTTPError as exc:
+            async with self.client.stream(
+                "GET", url, headers=self._headers(), timeout=self.timeout, follow_redirects=True
+            ) as resp:
+                body = await self._read(resp, ROBOTS_MAX_BYTES)
+        except (httpx.HTTPError, PrivateAddressError) as exc:
             self.log("robots", url, "error", None, type(exc).__name__, self._ms(started))
             raise
         status = "ok" if resp.status_code < 400 else "http_error"
         self.log("robots", url, status, resp.status_code, None, self._ms(started))
-        return resp.status_code, resp.text
+        return resp.status_code, body.decode("utf-8", errors="replace")
+
+    @staticmethod
+    async def _read(resp: httpx.Response, limit: int) -> bytes:
+        """At most ``limit`` bytes; the rest of the response is never downloaded."""
+        body = bytearray()
+        async for chunk in resp.aiter_bytes():
+            body.extend(chunk)
+            if len(body) >= limit:
+                break
+        return bytes(body[:limit])
 
     async def robots_policy(self, url: str) -> RobotsPolicy:
-        return await self.robots.policy_for(url)
+        """The host's rules; its Crawl-delay applies from the very next request."""
+        policy = await self.robots.policy_for(url)
+        self.limiter.set_crawl_delay(self._key(url), policy.crawl_delay(self.user_agent))
+        return policy
 
     # -------------------------------------------------------------- fetch
 
@@ -198,7 +229,9 @@ class Fetcher:
             page = await self._get_with_retries(current, stage)
             location = page.headers.get("location")
             if page.status in REDIRECT_CODES and location:
-                target = urljoin(current, location)
+                target = safe_urljoin(current, location)
+                if not target:
+                    raise FetchError(url, "redirect to a malformed URL", temporary=False)
                 if not is_same_site(target, url):
                     self.log(stage, current, "redirect_offsite", page.status, target, None)
                     return replace(page, url=url, final_url=current, offsite_redirect=target)
@@ -206,7 +239,7 @@ class Fetcher:
                 continue
             break
         else:
-            raise FetchError(url, f"more than {MAX_REDIRECTS} redirects")
+            raise FetchError(url, f"more than {MAX_REDIRECTS} redirects", temporary=False)
 
         assert page is not None
         page = replace(page, url=url)
@@ -218,16 +251,28 @@ class Fetcher:
             and looks_js_rendered(page.text)
         ):
             page = await self._render(page, stage)
+        if self.on_page is not None:
+            self.on_page(stage, page)
         return page
 
     async def _check_robots(self, url: str, stage: str) -> None:
-        policy = await self.robots.policy_for(url)
+        try:
+            policy = await self.robots_policy(url)
+        except PrivateAddressError as exc:
+            raise NonPublicAddressError(url, str(exc), temporary=False) from None
+        except ValueError as exc:  # not a usable URL, e.g. "https://[bad/"
+            raise FetchError(url, f"invalid URL ({exc})", temporary=False) from None
         if policy.unreachable_reason:
             self.log(stage, url, "robots_unreachable", None, policy.unreachable_reason, None)
             raise RobotsUnavailableError(policy.unreachable_reason)
         if not policy.can_fetch(url, self.user_agent):
             self.log(stage, url, "robots_disallowed", None, None, None)
             raise RobotsDisallowedError(url)
+        delay = policy.crawl_delay(self.user_agent)
+        if delay and self.max_crawl_delay is not None and delay > self.max_crawl_delay:
+            reason = f"robots.txt Crawl-delay {delay:g}s is too long"
+            self.log(stage, url, "robots_disallowed", None, reason, None)
+            raise RobotsDisallowedError(url, reason)
 
     async def _render(self, page: FetchedPage, stage: str) -> FetchedPage:
         if self.pages_fetched >= self.max_pages:
@@ -285,20 +330,14 @@ class Fetcher:
             async with self.client.stream(
                 "GET", url, headers=self._headers(), timeout=self.timeout, follow_redirects=False
             ) as resp:
-                body = bytearray()
-                truncated = False
-                async for chunk in resp.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > self.max_bytes:
-                        truncated = True
-                        del body[self.max_bytes :]
-                        break
+                body = await self._read(resp, self.max_bytes + 1)
+                truncated = len(body) > self.max_bytes
                 page = FetchedPage(
                     url=url,
                     final_url=url,
                     status=resp.status_code,
                     headers={k.lower(): v for k, v in resp.headers.items()},
-                    content=bytes(body),
+                    content=body[: self.max_bytes],
                     elapsed_ms=self._ms(started),
                     truncated=truncated,
                 )
@@ -308,6 +347,12 @@ class Fetcher:
         except httpx.TransportError as exc:
             self.log(stage, url, "error", None, type(exc).__name__, self._ms(started))
             raise _Retryable(f"network error ({type(exc).__name__})") from None
+        except PrivateAddressError as exc:
+            self.log(stage, url, "refused", None, str(exc), self._ms(started))
+            raise NonPublicAddressError(url, str(exc), temporary=False) from None
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:  # e.g. undecodable compression
+            self.log(stage, url, "error", None, type(exc).__name__, self._ms(started))
+            raise FetchError(url, f"bad response ({type(exc).__name__})", temporary=False) from None
 
         status = "ok" if page.status < 400 else "http_error"
         self.log(stage, url, status, page.status, None, page.elapsed_ms)

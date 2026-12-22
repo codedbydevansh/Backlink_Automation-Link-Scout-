@@ -12,11 +12,11 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
-from prospector.crawler.html import soup_of
+from prospector.crawler.html import safe_urljoin, soup_of
 from prospector.domain_utils import try_normalise_domain
 from prospector.extractors.text import json_ld, ld_types, meta_content
 
@@ -103,14 +103,21 @@ class ArticleData:
         return self.meta_nofollow or self.header_nofollow
 
     def counts(self, zones: set[str] | None = None) -> tuple[int, int, int]:
-        """(outbound, dofollow, nofollow) over unique URLs, page-level nofollow applied.
+        """Raw (outbound, dofollow, nofollow): every link, page-level nofollow applied."""
+        links = [lk for lk in self.links if zones is None or lk.zone in zones]
+        dofollow = 0 if self.page_nofollow else sum(not lk.nofollow for lk in links)
+        return len(links), dofollow, len(links) - dofollow
 
-        A URL linked twice counts once; it is followed if any of its links is.
+    def domain_counts(self, zones: set[str] | None = None) -> tuple[int, int, int]:
+        """(domains, dofollow, nofollow): each external domain once per article.
+
+        A domain linked several times is followed if any of its links is.
         """
         followed: dict[str, bool] = {}
         for lk in self.links:
             if zones is None or lk.zone in zones:
-                followed[lk.url] = followed.get(lk.url, False) or not lk.nofollow
+                domain = try_normalise_domain(lk.url) or lk.url
+                followed[domain] = followed.get(domain, False) or not lk.nofollow
         total = len(followed)
         dofollow = 0 if self.page_nofollow else sum(followed.values())
         return total, dofollow, total - dofollow
@@ -224,13 +231,13 @@ def outbound_links(soup: BeautifulSoup, page_url: str, domain: str) -> list[Outb
     """Every link to another registered domain, with rel and zone."""
     body = _find_body(soup)
     base_tag = soup.find("base", href=True)
-    base = urljoin(page_url, base_tag["href"]) if base_tag else page_url
+    base = safe_urljoin(page_url, base_tag["href"]) or page_url if base_tag else page_url
     out: list[OutboundLink] = []
     for a in soup.find_all("a", href=True):
         href = a["href"].strip()
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
             continue
-        url = urljoin(base, href).split("#", 1)[0]
+        url = safe_urljoin(base, href).split("#", 1)[0]
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https"):
             continue

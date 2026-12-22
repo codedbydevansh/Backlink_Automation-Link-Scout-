@@ -70,8 +70,8 @@ def test_queue_membership_and_order(queue_db: Repos) -> None:
     assert [i.why() for i in items] == [
         "stated dofollow disagrees with observed mixed",
         "stated dofollow disagrees with observed nofollow",
-        "no link evidence found",
-        "stated policy only, no links observed",
+        "no usable link evidence found",
+        "stated policy only, too few links observed",
     ]
 
 
@@ -152,7 +152,8 @@ def test_format_item_shows_evidence(repos: Repos) -> None:
     assert "NEEDS REVIEW" in text
     assert 'Stated: dofollow - "One dofollow link in your bio."' in text
     assert "Guidelines: https://show.com/write-for-us/  (pricing: free)" in text
-    assert "Observed: 3 dofollow / 3 nofollow (ratio 0.50) in 1 sample articles" in text
+    assert "Observed: 3 dofollow / 3 nofollow domains (ratio 0.50) in 1 sample articles" in text
+    assert "raw links 0 / 0" in text
     assert "body: https://a.com/  rel=follow" in text
     assert "bio: https://b.com/  rel=nofollow" in text
     assert "nav.com" not in text  # only counted zones are shown

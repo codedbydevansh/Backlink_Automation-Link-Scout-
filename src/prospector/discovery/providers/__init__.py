@@ -37,7 +37,6 @@ def make_provider(ctx: AppContext) -> SearchProvider:
     if search.provider == "serpapi":
         return SerpApiProvider(
             ctx.require_search_key().get_secret_value(),
-            results_per_page=search.results_per_query,
             timeout=ctx.config.crawl.timeout,
         )
     if search.provider == "dataforseo":

@@ -33,16 +33,26 @@ _SPONSORED_ATTR = re.compile(
 _UGC_ATTR = re.compile(r"\bugc\b", re.I)
 
 _NEGATION = re.compile(
-    r"\b(no|not|never|don't|do not|doesn't|does not|won't|will not|can't|cannot|"
+    r"\b(no|not(?!\s+only\b)|never|don't|do not|doesn't|does not|won't|will not|can't|cannot|"
     r"can not|without|neither|nor|none)\b|n't\b",
     re.I,
 )
 _NEGATED_AFTER = re.compile(
     r"^\s*(back)?links?\s+(are|is|will be)\s+(not|never)\b|"
     r"^\s*(back)?links?\s+(aren't|isn't|won't be)\b|"
-    r"^\s*(is|are)\s+(not|never)\s+(provided|allowed|given|offered|guaranteed|available)",
+    r"^\s*(is|are)\s+(not|never)\s+(provided|allowed|given|offered|guaranteed|available)|"
+    r"^\s*((back)?links?\s+)?(cannot|can't|won't|(will|can|shall|may)\s+(not|never))\b|"
+    r"^\s*((back)?links?(\s+allowed)?)?\s*[:=–—-]\s*(no|none|not|never)\b",
     re.I,
 )
+# "no more than one dofollow link", "you can't add more than 2 dofollow links": a limit,
+# not a refusal
+_LIMIT = re.compile(
+    r"\b(no|not|never|can't|cannot|can not|don't|do not|won't|will not)\b[^.;,]{0,40}?"
+    r"\b(more than|over|exceed(ing)?)\s+(a\s+|an\s+)?(one|two|three|four|five|single|\d+)\b",
+    re.I,
+)
+_ANSWER = re.compile(r"^\W*(yes|no|nope|sorry|unfortunately)\b", re.I)
 _WINDOW_WORDS = 6
 
 
@@ -54,7 +64,7 @@ class StatedResult:
 
 def _negated(sentence: str, start: int, end: int) -> bool:
     """A negation within a few words before the keyword, or right after it."""
-    before = sentence[:start].split()[-_WINDOW_WORDS:]
+    before = _LIMIT.sub(" ", sentence[:start]).split()[-_WINDOW_WORDS:]
     if _NEGATION.search(" ".join(before)):
         return True
     return bool(_NEGATED_AFTER.match(sentence[end:]))
@@ -70,6 +80,21 @@ def _mentions(pattern: re.Pattern[str], sentence: str) -> list[bool]:
     return out
 
 
+def _statements(text: str) -> list[tuple[str, bool]]:
+    """(sentence, flip). A question states nothing unless the next sentence answers it:
+    "Do you offer dofollow links? No." is a refusal, on its own it is just a heading."""
+    parts = text_sentences(text)
+    out: list[tuple[str, bool]] = []
+    for i, sentence in enumerate(parts):
+        if not sentence.rstrip("\"')").endswith("?"):
+            out.append((sentence, False))
+            continue
+        answer = parts[i + 1] if i + 1 < len(parts) else ""
+        if m := _ANSWER.match(answer):
+            out.append((f"{sentence} {answer}", m.group(1).lower() != "yes"))
+    return out
+
+
 def stated_policy(text: str | None) -> StatedResult:
     if not text:
         return StatedResult(StatedPolicy.NOT_MENTIONED)
@@ -77,9 +102,9 @@ def stated_policy(text: str | None) -> StatedResult:
     nofollow: str | None = None
     sponsored: str | None = None
     ugc: str | None = None
-    for sentence in text_sentences(text):
-        do = _mentions(_DOFOLLOW, sentence)
-        no = _mentions(_NOFOLLOW, sentence)
+    for sentence, flip in _statements(text):
+        do = [n != flip for n in _mentions(_DOFOLLOW, sentence)]
+        no = [n != flip for n in _mentions(_NOFOLLOW, sentence)]
         if dofollow is None and (any(not n for n in do) or any(no)):
             dofollow = sentence
         if nofollow is None and (any(do) or any(not n for n in no)):

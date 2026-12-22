@@ -121,7 +121,7 @@ def discover(
                 typer.echo(q.query)
             typer.echo(
                 f"\n{len(queries)} queries x up to {cfg.search.max_pages} pages = at most "
-                f"{len(queries) * cfg.search.max_pages} requests "
+                f"{len(queries) * cfg.search.max_pages} searches "
                 f"(monthly budget {cfg.search.monthly_budget}). Nothing was sent."
             )
             return
@@ -134,7 +134,10 @@ def discover(
     async def _run():
         async with provider:
             service = DiscoveryService(cfg, factory, provider, run_id=uuid.uuid4().hex)
-            return await service.run(niche=niche, seeds=seed_list)
+            plan = await service.plan(niche)
+            for line in plan.lines():  # what it may cost, before anything is sent
+                typer.echo(line)
+            return await service.run(niche=niche, seeds=seed_list, plan=plan)
 
     from prospector.observability.logging import log_context
 
@@ -193,6 +196,27 @@ def _drain_with_workers(app_ctx: AppContext, conn, workers: int) -> None:
             _fail("Interrupted. Continue later with: prospector run --resume")
 
 
+def _worker_count(workers: int | None, default: int) -> int:
+    from prospector.queue.workers import IS_WINDOWS, WorkersNotSupportedError
+
+    if workers is None:
+        return 0 if IS_WINDOWS else default
+    if workers and IS_WINDOWS:
+        _fail(WorkersNotSupportedError())
+    return workers
+
+
+def _warn_without_workers(conn) -> None:
+    from rq import Worker
+
+    if not Worker.count(connection=conn):
+        typer.secho(
+            "No worker is running, so nothing will be crawled yet. "
+            "Start them with: docker compose up -d worker",
+            fg=typer.colors.YELLOW,
+        )
+
+
 def _print_summary(summary: dict) -> None:
     states = ", ".join(f"{k} {v}" for k, v in sorted(summary["states"].items())) or "no items"
     typer.echo(f"run {summary['run_id']}: {summary['status']} ({summary['total']} sites: {states})")
@@ -200,12 +224,14 @@ def _print_summary(summary: dict) -> None:
 
 
 WorkersOpt = Annotated[
-    int,
+    int | None,
     typer.Option(
         "--workers",
         "-w",
         min=0,
-        help="Worker processes to start here (0 = only enqueue; workers run elsewhere).",
+        help="Worker processes to start here (0 = only enqueue; the Docker workers do the work). "
+        "Default: 0 on Windows, where workers cannot run, else 4.",
+        show_default=False,
     ),
 ]
 
@@ -216,7 +242,7 @@ def run(
     resume: Annotated[
         bool, typer.Option("--resume", help="Continue the latest unfinished run.")
     ] = False,
-    workers: WorkersOpt = 4,
+    workers: WorkersOpt = None,
     limit: Annotated[
         int | None, typer.Option("--limit", min=1, help="At most N new sites in this run.")
     ] = None,
@@ -230,6 +256,9 @@ def run(
             help="Close an unfinished run and drop its queued jobs, then start a new run.",
         ),
     ] = False,
+    wait: Annotated[
+        bool, typer.Option("--wait", help="Follow the run until the workers have finished it.")
+    ] = False,
 ) -> None:
     """Queue every 'new' site (one job per domain) and process them with workers."""
     from prospector.queue.runner import (
@@ -241,6 +270,7 @@ def run(
     )
 
     app_ctx = _app_ctx(ctx)
+    workers = _worker_count(workers, default=4)
     try:
         cfg = app_ctx.config
         app_ctx.require_contact_email()  # the crawler will not run without one
@@ -262,6 +292,12 @@ def run(
     )
     if workers and plan.items:
         _drain_with_workers(app_ctx, conn, workers)
+    elif plan.items:
+        _warn_without_workers(conn)
+        if wait:
+            from prospector.smoke import wait_for_run
+
+            wait_for_run(factory, plan.run_id, typer.echo, timeout=24 * 3600)
     _print_summary(run_summary(factory, plan.run_id))
 
 
@@ -269,12 +305,13 @@ def run(
 def retry_failed_cmd(
     ctx: typer.Context,
     limit: Annotated[int | None, typer.Option("--limit", min=1)] = None,
-    workers: WorkersOpt = 0,
+    workers: WorkersOpt = None,
 ) -> None:
     """Move dead-lettered domains back into the queue (low priority) as a new run."""
     from prospector.queue.runner import retry_failed, run_summary
 
     app_ctx = _app_ctx(ctx)
+    workers = _worker_count(workers, default=0)
     try:
         cfg = app_ctx.config
         factory = _session_factory(app_ctx)
@@ -292,7 +329,7 @@ def retry_failed_cmd(
     if workers:
         _drain_with_workers(app_ctx, conn, workers)
     else:
-        typer.echo("Process them with `prospector run --resume` or a running `prospector worker`.")
+        _warn_without_workers(conn)
     _print_summary(run_summary(factory, plan.run_id))
 
 
@@ -304,6 +341,7 @@ def worker(
     """Run one long-lived worker (what the Docker worker containers run)."""
     from prospector.queue.workers import worker_main
 
+    _worker_count(1, default=1)  # refuses on Windows
     app_ctx = _app_ctx(ctx)
     try:
         app_ctx.config  # validate before starting  # noqa: B018
@@ -314,6 +352,29 @@ def worker(
     conn.close()
     with _child_env(app_ctx):
         worker_main(app_ctx.settings.redis_url, burst)
+
+
+@app.command("smoke-test")
+def smoke_test(ctx: typer.Context) -> None:
+    """One small live run with hard limits: 3 searches in total, 5 sites, 8 pages per site.
+
+    The first run sends 1 search and saves the response; later runs reuse it for free.
+    """
+    from prospector.discovery.providers import SearchProviderError
+    from prospector.queue.runner import UnfinishedRunError
+    from prospector.smoke import SmokeTestError, report_lines, run_smoke_test
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        factory = _session_factory(app_ctx)
+        result = run_smoke_test(app_ctx, factory, _redis(app_ctx), typer.echo)
+    except (ConfigError, SmokeTestError, SearchProviderError, UnfinishedRunError) as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    for line in report_lines(result):
+        typer.echo(line)
+    raise typer.Exit(0 if result.ok else 1)
 
 
 _ACTIONS = {
