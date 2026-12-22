@@ -207,3 +207,11 @@ def test_facebook_profile_keeps_its_id() -> None:
     <a href="https://www.facebook.com/profile.php">useless</a>"""
     found = extract_contacts("examplesite.com", {"home": ("https://examplesite.com/", page)})
     assert [c.value for c in found] == ["https://facebook.com/profile.php?id=61550000000001"]
+
+
+def test_personal_accounts_of_the_staff_are_not_collected() -> None:
+    about = """<p>Our team</p><a href="https://twitter.com/jane_writes">Jane</a>
+    <a href="https://www.linkedin.com/in/john-smith">John</a>
+    <a href="https://twitter.com/examplesitedotcom">Follow us</a>"""
+    found = extract_contacts("examplesite.com", {"about": ("https://examplesite.com/about", about)})
+    assert [c.value for c in found] == ["https://twitter.com/examplesitedotcom"]

@@ -118,7 +118,7 @@ _PAID = re.compile(
     r"we charge|charges? (a|an|for|of|per)|"
     r"our pricing|pricing (is|for|details|starts)|price (is|of|per|for|list)|our prices?|"
     r"payment (is|of|via|by|required|must|before)|"
-    r"invoice|paypal|per (post|article|link))\b",
+    r"invoice|paypal)\b",  # "$50 per article" is found by its amount
     re.I,
 )
 # "we don't accept sponsored/paid posts" says nothing about what a guest post costs

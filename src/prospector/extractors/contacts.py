@@ -244,6 +244,13 @@ def _social(url: str) -> str | None:
     return f"https://{host}/" + "/".join(segments[:keep])
 
 
+def _is_brand_profile(profile: str, domain: str) -> bool:
+    """The account name and the site's name contain each other: sitepointdotcom, sitepoint.com."""
+    brand = re.sub(r"[^a-z0-9]", "", domain.split(".")[0].lower())
+    handle = re.sub(r"[^a-z0-9]", "", profile.rstrip("/").rsplit("/", 1)[-1].lower())
+    return bool(handle) and (brand in handle or handle in brand)
+
+
 def _form_on_page(soup: BeautifulSoup) -> bool:
     """A contact-style form: free-text message field, no password, not a search box."""
     for form in soup.find_all("form"):
@@ -326,7 +333,9 @@ def extract_contacts(domain: str, pages: dict[str, tuple[str, str]]) -> list[Fou
         for profile in filter(None, map(_social, links)):
             if sum(c.type == ContactType.SOCIAL for c in results) >= MAX_SOCIALS:
                 break
-            add(ContactType.SOCIAL, profile, url)
+            # an about page also links the staff's own accounts: those are not the site's
+            if role != "about" or _is_brand_profile(profile, domain):
+                add(ContactType.SOCIAL, profile, url)
 
         if explicit_page:
             for name in _editor_names(visible_text(soup_of(html))):

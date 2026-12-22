@@ -13,7 +13,7 @@ from prospector.queue.jobs import WorkerContext
 from prospector.storage.db import make_session_factory, session_scope
 from prospector.storage.models import CrawlLog, SiteStatus
 from prospector.storage.repositories import Repos
-from tests.site_mock import BASE, DOMAIN, FakeClock, html, mount, read, text
+from tests.site_mock import BASE, DOMAIN, FakeClock, _timed, html, mount, read, text
 
 EMAIL = "ops@example.com"
 
@@ -439,3 +439,42 @@ def test_moved_guidelines_page_replaces_the_old_row(repos) -> None:
         page = extract_guidelines(f"{scheme}://{DOMAIN}/write-for-us/", read("write-for-us.html"))
         _store_extraction(repos, wid, SiteExtraction(SiteInfo(), guidelines=page))
     assert [g.url for g in repos.guest_post_pages.for_site(wid)] == [f"{BASE}/write-for-us/"]
+
+
+@respx.mock
+async def test_redirected_robots_txt_keeps_the_delay(clock) -> None:
+    """Live run: robots.txt redirected to www., and the second request followed at once."""
+    www = f"https://www.{DOMAIN}"
+    rules = text("User-agent: *\nDisallow: /contact/\n")
+    route = respx.get(f"{www}/robots.txt")
+    route.mock(side_effect=_timed([rules], clock, "www-robots", repeat=True))
+    mount(respx.mock, {"/robots.txt": html("", 301, location=f"{www}/robots.txt")}, clock=clock)
+    sink = Sink()
+    res = await crawl(clock, sink, max_pages_per_site=6)
+    assert res.status == SiteStatus.CRAWLED
+    times = [t for t, _ in clock.request_times]
+    assert all(b - a >= 2 for a, b in zip(times, times[1:], strict=False)), times
+    assert len(sink.rows) >= len(respx.calls)  # every hop has its own row
+    assert not requested("/contact/")  # the rules behind the redirect apply
+
+
+@respx.mock
+async def test_logged_time_is_the_request_not_the_wait() -> None:
+    from prospector.crawler.fetcher import Fetcher
+    from prospector.crawler.rate_limiter import DomainRateLimiter
+
+    mount(respx.mock)
+    sink = Sink()
+    async with httpx.AsyncClient() as client:
+        limiter = DomainRateLimiter(0.4, 0.4)
+        await limiter.wait(DOMAIN)
+        fetcher = Fetcher(client, user_agent="Bot (+contact: a@b.co)", limiter=limiter, log=sink)
+        await fetcher.fetch(f"{BASE}/", "homepage")
+    assert [row[0] for row in sink.rows] == ["robots", "homepage"]
+    assert all(row[5] < 300 for row in sink.rows), sink.rows
+
+
+@respx.mock
+async def test_robots_redirect_loop_counts_as_no_rules(clock) -> None:
+    mount(respx.mock, {"/robots.txt": html("", 302, location="/robots.txt")}, clock=clock)
+    assert (await crawl(clock, max_pages_per_site=2)).status == SiteStatus.CRAWLED

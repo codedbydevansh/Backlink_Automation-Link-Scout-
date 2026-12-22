@@ -61,6 +61,8 @@ SITES: dict[str, Site] = {
     "sleepy-robots.com": Site("", robots=(503, "try later")),
 }  # fmt: skip
 
+ROBOTS_REDIRECT = "dofollow-garden.com"  # its robots.txt lives on www.
+
 EXPECTED: dict[str, Expected] = {
     "dofollow-garden.com": Expected("crawled", "dofollow", 0.9, False),
     "nofollow-harbor.com": Expected("crawled", "nofollow", 0.9, False),
@@ -104,6 +106,8 @@ def respond(host: str, path: str) -> tuple[int, str, str]:
     html = "text/html; charset=utf-8"
     if site is None:
         return 404, html, "<h1>Unknown host</h1>"
+    if path == "/robots.txt" and domain == ROBOTS_REDIRECT and not host.startswith("www."):
+        return 301, "text/plain", f"http://www.{domain}/robots.txt"  # body = Location
     if path == "/robots.txt":
         return site.robots[0], "text/plain", site.robots[1]
     if path == "/":
@@ -179,6 +183,8 @@ class _Handler(BaseHTTPRequestHandler):
         payload = body.encode()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        if status == 301:
+            self.send_header("Location", body)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)

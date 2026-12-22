@@ -176,6 +176,8 @@ We do not sell placements, accept payment for articles, swap links or publish pa
         ("Guest posts. No paid placements.\nSponsored content", Pricing.NOT_STATED),
         ("We do not accept sponsored posts. A paid article costs $90.", Pricing.PAID),
         ("The blog accepts paid guest posts and sponsored articles.", Pricing.SPONSORED),
+        ("Write at least 800-1200 words per article", Pricing.NOT_STATED),
+        ("We ask for $50 per article.", Pricing.PAID),
     ],
 )
 def test_refused_paid_content_is_not_an_offer(text, pricing) -> None:

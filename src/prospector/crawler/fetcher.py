@@ -199,20 +199,34 @@ class Fetcher:
         return await self._fetch_robots_once(url)
 
     async def _fetch_robots_once(self, url: str) -> tuple[int, str]:
-        started = time.monotonic()
-        await self.limiter.wait(self._key(url))
-        try:
-            async with self.client.stream(
-                "GET", url, headers=self._headers(), timeout=self.timeout, follow_redirects=True
-            ) as resp:
-                body = await self._read(resp, ROBOTS_MAX_BYTES)
-        except (httpx.HTTPError, PrivateAddressError) as exc:
-            reason = f"{type(exc).__name__}: {exc}"[:300]
-            self.log("robots", url, "error", None, reason, self._ms(started))
-            raise
-        status = "ok" if resp.status_code < 400 else "http_error"
-        self.log("robots", url, status, resp.status_code, None, self._ms(started))
-        return resp.status_code, body.decode("utf-8", errors="replace")
+        """Follows redirects itself, so that every hop waits its turn and is logged."""
+        current = url
+        for _hop in range(MAX_REDIRECTS + 1):
+            await self.limiter.wait(self._key(current))
+            started = time.monotonic()  # after the wait: the log shows when we really asked
+            try:
+                async with self.client.stream(
+                    "GET",
+                    current,
+                    headers=self._headers(),
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                ) as resp:
+                    body = await self._read(resp, ROBOTS_MAX_BYTES)
+            except (httpx.HTTPError, PrivateAddressError) as exc:
+                reason = f"{type(exc).__name__}: {exc}"[:300]
+                self.log("robots", current, "error", None, reason, self._ms(started))
+                raise
+            status = "ok" if resp.status_code < 400 else "http_error"
+            self.log("robots", current, status, resp.status_code, None, self._ms(started))
+            location = resp.headers.get("location")
+            if resp.status_code not in REDIRECT_CODES or not location:
+                return resp.status_code, body.decode("utf-8", errors="replace")
+            current = safe_urljoin(current, location)
+            if not current.startswith(("http://", "https://")):
+                break
+        # a loop or a dead end: like a missing robots.txt (RFC 9309, 2.3.1.2)
+        return 404, ""
 
     @staticmethod
     async def _read(resp: httpx.Response, limit: int) -> bytes:
