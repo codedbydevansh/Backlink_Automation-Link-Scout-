@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     log_format: Literal["json", "console"] = "json"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     serpapi_key: SecretStr | None = None
+    dataforseo_login: SecretStr | None = None
+    dataforseo_password: SecretStr | None = None
     sentry_dsn: SecretStr | None = None
     alert_webhook_url: SecretStr | None = None
     ollama_url: str | None = None
@@ -106,7 +108,19 @@ class SearchConfig(_Strict):
 
     provider: Literal["serpapi", "dataforseo"] = "serpapi"
     max_pages: int = Field(3, ge=1, le=10)
-    monthly_budget: int = Field(250, ge=0, description="Max paid search requests per month")
+    monthly_budget: int = Field(250, ge=0, description="Max paid searches (pages) per month")
+    variants: list[Literal["phrase", "intitle", "inurl"]] | None = Field(
+        None, min_length=1, description="Query forms; null = all, or phrase only for dataforseo"
+    )
+    location_code: int = Field(2840, description="dataforseo: country of the search (2840 = US)")
+    language_code: str = Field("en", min_length=2, description="dataforseo: search language")
+
+    @property
+    def query_variants(self) -> tuple[str, ...]:
+        """DataForSEO charges 5 times the price for intitle: and inurl:."""
+        if self.variants:
+            return tuple(dict.fromkeys(self.variants))
+        return ("phrase",) if self.provider == "dataforseo" else ("phrase", "intitle", "inurl")
 
 
 class CrawlConfig(_Strict):
@@ -323,7 +337,18 @@ class AppContext:
             if self.settings.serpapi_key is None:
                 raise ConfigError("SERPAPI_KEY is not set (search.provider is 'serpapi').")
             return self.settings.serpapi_key
-        raise ConfigError(f"search provider {provider!r} has no key configured yet")
+        raise ConfigError(f"search provider {provider!r} does not use an API key")
+
+    def require_dataforseo_login(self) -> tuple[SecretStr, SecretStr]:
+        login, password = self.settings.dataforseo_login, self.settings.dataforseo_password
+        missing = [
+            name
+            for name, value in (("DATAFORSEO_LOGIN", login), ("DATAFORSEO_PASSWORD", password))
+            if value is None
+        ]
+        if missing:
+            raise ConfigError(f"{' and '.join(missing)} not set (search.provider is 'dataforseo').")
+        return login, password
 
     def require_contact_email(self) -> str:
         """Contact email for the crawler User-Agent; crawling without it is refused."""

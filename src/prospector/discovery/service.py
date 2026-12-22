@@ -55,6 +55,7 @@ class SearchPlan:
     already_run: int  # pages of these queries already paid for this month
     budget_left: int
     account_left: int | None  # None: unknown
+    cost_usd: float | None = None  # most it can cost, for providers with a price per search
 
     @property
     def planned(self) -> int:
@@ -71,18 +72,21 @@ class SearchPlan:
 
     def lines(self) -> list[str]:
         account = "unknown" if self.account_left is None else self.account_left
+        cost = [] if self.cost_usd is None else [f"estimated cost:      up to ${self.cost_usd:.3f}"]
         return [
             f"planned searches:    up to {self.planned} ({self.queries} queries x "
             f"{self.max_pages} pages, {self.already_run} already run this month)",
             f"searches allowed:    {self.limit} (monthly budget left {self.budget_left}, "
             f"account has left: {account})",
+            *cost,
         ]
 
 
 @dataclass
 class DiscoveryReport:
     queries_planned: int = 0
-    requests_sent: int = 0
+    requests_sent: int = 0  # paid searches: pages, not HTTP requests
+    cost_usd: float = 0.0
     requests_cached: int = 0
     provider_errors: int = 0
     budget_exhausted: bool = False
@@ -107,6 +111,7 @@ class DiscoveryReport:
             f"(skipped, already run this month: {self.requests_cached})",
             f"budget this month:   {self.budget_used}/{self.budget_limit}"
             + ("  (EXHAUSTED)" if self.budget_exhausted else ""),
+            *([f"cost of this run:    ${self.cost_usd:.4f}"] if self.cost_usd else []),
             f"search results:      {self.results_seen}   seeds: {self.seeds_seen}",
             f"dropped:             invalid {self.invalid}, blocklisted {self.blocked}, "
             f"duplicates {self.duplicates}, crawled recently {self.recently_crawled}, "
@@ -138,7 +143,8 @@ class DiscoveryService:
     # ------------------------------------------------------------------- run
 
     def queries(self, niche: str | None = None) -> list[QuerySpec]:
-        return build_queries([niche] if niche else self.config.niches, self.config.footprints)
+        niches = [niche] if niche else self.config.niches
+        return build_queries(niches, self.config.footprints, self.config.search.query_variants)
 
     async def plan(self, niche: str | None = None) -> SearchPlan:
         """Costs nothing: asks the database and the provider's free account endpoint."""
@@ -148,13 +154,15 @@ class DiscoveryService:
             repo = Repos(s).search_queries
             now, provider = self.clock(), self.provider.name
             used = repo.count_this_cycle(provider, now=now)
-            already = sum(self._pages_done(repo, q.query, now) for q in queries)
+            done = {q.query: self._pages_done(repo, q.query, now) for q in queries}
+        costs = [self.provider.estimate_cost(q) for q, n in done.items() if n < search.max_pages]
         return SearchPlan(
             queries=len(queries),
             max_pages=search.max_pages,
-            already_run=already,
+            already_run=sum(done.values()),
             budget_left=max(0, search.monthly_budget - used),
             account_left=await self._account_left(),
+            cost_usd=None if None in costs else sum(costs),
         )
 
     async def _account_left(self) -> int | None:
@@ -209,9 +217,10 @@ class DiscoveryService:
     ) -> None:
         provider = self.provider.name
         budget = self.config.search.monthly_budget
+        step = self.provider.pages_per_request  # one request may bill several pages
 
         for spec in queries:
-            for page in range(1, self.config.search.max_pages + 1):
+            for page in range(1, self.config.search.max_pages + 1, step):
                 now = self.clock()
                 with session_scope(self.factory) as s:
                     repo = Repos(s).search_queries
@@ -223,9 +232,10 @@ class DiscoveryService:
                         break  # that run reached the last page
                     continue
                 account_empty = (
-                    plan.account_left is not None and report.requests_sent >= plan.account_left
+                    plan.account_left is not None
+                    and report.requests_sent + step > plan.account_left
                 )
-                if used >= budget or account_empty:
+                if used + step > budget or account_empty:
                     report.budget_exhausted = True
                     log.warning(
                         "discovery.budget_exhausted",
@@ -245,7 +255,8 @@ class DiscoveryService:
                     report.errors.append(f"{spec.query} (page {page}): {exc}")
                     self._log_search(spec, page, "error", started, error=str(exc))
                     break
-                report.requests_sent += 1
+                report.requests_sent += len(result.page_counts) or 1
+                report.cost_usd += result.cost_usd
                 self.store_page(spec, page, result, report)
                 self._log_search(spec, page, "ok", started)
                 if not result.has_more:
@@ -254,16 +265,20 @@ class DiscoveryService:
     def store_page(
         self, spec: QuerySpec, page: int, result: SearchPage, report: DiscoveryReport
     ) -> None:
-        """Record a paid search and the sites it found, together or not at all."""
+        """Record a paid search and the sites it found, together or not at all.
+        Several pages from one request are recorded one by one: each was billed."""
+        counts = result.page_counts or (len(result.results),)
+        last = len(counts) - 1
         with session_scope(self.factory) as s:
-            Repos(s).search_queries.record(
-                spec.query,
-                self.provider.name,
-                page,
-                len(result.results),
-                run_at=self.clock(),
-                has_more=result.has_more,
-            )
+            for i, results_count in enumerate(counts):
+                Repos(s).search_queries.record(
+                    spec.query,
+                    self.provider.name,
+                    page + i,
+                    results_count,
+                    run_at=self.clock(),
+                    has_more=i < last or result.has_more,
+                )
             self._store_results(s, spec, result, report)
 
     def store_results(self, spec: QuerySpec, result: SearchPage, report: DiscoveryReport) -> None:

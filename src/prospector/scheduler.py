@@ -2,7 +2,7 @@
 
 Once a day at ``schedule.run_at`` (UTC):
 1. purge contacts not seen for ``schedule.purge_contacts_months`` (data retention);
-2. discovery for every niche, if ``schedule.discover`` and SERPAPI_KEY is set
+2. discovery for every niche, if ``schedule.discover`` and its login or key is set
    (the monthly search budget still applies);
 3. start a crawl run for the new sites, or resume the previous run if it is unfinished.
    Only jobs are enqueued: the ``worker`` containers do the crawling.

@@ -2,12 +2,12 @@
 
 The limits are constants, not settings, and are enforced here:
 
-- ``MAX_SEARCHES`` SerpApi searches in total, over all runs of this command. Each one is
+- ``MAX_SEARCHES`` paid searches in total, over all runs of this command. Each one is
   written to a ledger file *before* it is sent, so a crash cannot hide it.
 - ``MAX_SITES`` websites, the same ones on every run.
 - ``MAX_PAGES`` pages per website, stored with the crawl run so the workers obey it.
 
-The first run saves the search response (without the API key) and every later run uses that
+The first run saves the search response (without credentials) and every later run uses that
 copy, so repeating the test costs nothing. Page copies are kept as evidence for checking
 the results by hand. Everything lives under ``data/`` (git-ignored).
 """
@@ -29,8 +29,8 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospector.config import AppContext, data_dir
-from prospector.discovery.providers.base import SearchPage, SearchProvider
-from prospector.discovery.providers.serpapi import SerpApiProvider, parse_response
+from prospector.discovery.providers import RESPONSE_PARSERS, make_provider
+from prospector.discovery.providers.base import SearchPage, SearchProvider, SearchProviderError
 from prospector.discovery.query_builder import QuerySpec
 from prospector.discovery.service import DiscoveryReport, DiscoveryService
 from prospector.domain_utils import try_normalise_domain
@@ -97,6 +97,7 @@ class SmokeResult:
     pages_dir: Path
     searches_this_run: int
     searches_total: int
+    cost_usd: float
     left_before: int | None
     left_after: int | None
 
@@ -134,14 +135,27 @@ def preflight(app_ctx: AppContext, factory: sessionmaker[Session], conn: Redis) 
 async def _search(
     provider: SearchProvider, ledger: Ledger, saved: Path, echo: Callable[[str], None]
 ) -> tuple[SearchPage, int, int | None]:
-    """(results, searches sent now, searches left before). Uses the saved copy if any."""
+    """(results, searches sent now, searches left before). Uses the saved copy if any.
+    Closes the provider: its connections cannot outlive this event loop."""
+    async with provider:
+        return await _search_once(provider, ledger, saved, echo)
+
+
+async def _search_once(
+    provider: SearchProvider, ledger: Ledger, saved: Path, echo: Callable[[str], None]
+) -> tuple[SearchPage, int, int | None]:
     if saved.is_file():
         echo(f"search: using the saved response {saved.name} (0 searches)")
-        return parse_response(json.loads(saved.read_text(encoding="utf-8"))), 0, None
+        parse = RESPONSE_PARSERS[provider.name]
+        return parse(json.loads(saved.read_text(encoding="utf-8"))), 0, None
     left = await provider.remaining_searches()
     if left is None or left < MAX_SEARCHES:
-        raise SmokeTestError(f"SerpApi has {left} searches left; {MAX_SEARCHES} are needed.")
-    echo(f"search: {left} searches left on the account; sending 1: {QUERY}")
+        raise SmokeTestError(
+            f"{provider.name}: {left} searches left on the account; {MAX_SEARCHES} are needed."
+        )
+    cost = provider.estimate_cost(QUERY)
+    price = f" (up to ${cost:.3f})" if cost is not None else ""
+    echo(f"search: account has {left} searches left; sending 1{price}: {QUERY}")
     ledger.count_search()
     page = await provider.search(QUERY)
     saved.parent.mkdir(parents=True, exist_ok=True)
@@ -217,7 +231,8 @@ def run_smoke_test(
 ) -> SmokeResult:
     folder = data_dir() / "smoke-test"
     ledger = Ledger.load(folder)
-    saved = folder / "search-1.json"
+    name = provider.name if provider else app_ctx.config.search.provider
+    saved = folder / f"search-{name}.json"
     echo(
         f"limits: {MAX_SEARCHES} searches in total ({ledger.searches_sent} used), "
         f"{MAX_SITES} sites, {MAX_PAGES} pages per site"
@@ -225,9 +240,16 @@ def run_smoke_test(
     for line in preflight(app_ctx, factory, conn):
         echo(line)
     if provider is None:
-        key = "" if saved.is_file() else app_ctx.require_search_key().get_secret_value()
-        # max_retries=0: a retried request could be billed twice
-        provider = SerpApiProvider(key, max_retries=0, timeout=60) if key else _Replay()
+        # one page, and no retries: a retried request could be billed twice
+        def new_provider() -> SearchProvider:
+            return make_provider(app_ctx, pages=1, max_retries=0)
+
+        provider = _Replay(name) if saved.is_file() else new_provider()
+    else:
+        given = provider
+
+        def new_provider() -> SearchProvider:
+            return given
 
     # 1. search once, or replay
     page, sent, left_before = asyncio.run(_search(provider, ledger, saved, echo))
@@ -258,7 +280,8 @@ def run_smoke_test(
         rows = [r for r in lead_rows(s, LeadFilter()) if r["domain"] in domains]
         duplicates, counts = duplicate_rows(s), row_counts(s)
     csv_path = write_csv(rows, folder / "leads.csv")
-    left_after = asyncio.run(_left(provider)) if sent else None
+    left_after = asyncio.run(_left(new_provider())) if sent else None
+    cost = page.cost_usd if sent else 0.0
     return SmokeResult(
         run_id=plan.run_id,
         summary=summary,
@@ -270,19 +293,26 @@ def run_smoke_test(
         pages_dir=data_dir() / "pages" / plan.run_id,
         searches_this_run=sent,
         searches_total=ledger.searches_sent,
+        cost_usd=cost,
         left_before=left_before,
         left_after=left_after,
     )
 
 
 async def _left(provider: SearchProvider) -> int | None:
-    return await provider.remaining_searches()
+    """For the report only, so a failure here must not hide the results."""
+    async with provider:
+        try:
+            return await provider.remaining_searches()
+        except SearchProviderError:
+            return None
 
 
 class _Replay(SearchProvider):
-    """Stands in for SerpApi when the saved response is used: it cannot search at all."""
+    """Stands in for the provider when its saved response is used: it cannot search."""
 
-    name = "serpapi"
+    def __init__(self, name: str) -> None:
+        self.name = name
 
     async def search(self, query: str, page: int = 1) -> SearchPage:
         raise SmokeTestError("the saved response must be used, not a new search")
@@ -305,6 +335,8 @@ def report_lines(result: SmokeResult) -> list[str]:
     lines.append(f"export: {result.csv_rows} row(s) in {result.csv_path}")
     lines.append(f"page copies to check by hand: {result.pages_dir}")
     used = f"searches used: {result.searches_this_run} now, {result.searches_total} in total"
+    if result.cost_usd:
+        used += f", charged ${result.cost_usd:.4f}"
     if result.left_before is not None:
         used += f" (account: {result.left_before} before, {result.left_after} after)"
     lines.append(used)

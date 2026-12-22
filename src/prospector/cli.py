@@ -116,7 +116,8 @@ def discover(
     try:
         cfg = app_ctx.config
         if dry_run:
-            queries = build_queries([niche] if niche else cfg.niches, cfg.footprints)
+            niches = [niche] if niche else cfg.niches
+            queries = build_queries(niches, cfg.footprints, cfg.search.query_variants)
             for q in queries:
                 typer.echo(q.query)
             typer.echo(
@@ -124,6 +125,11 @@ def discover(
                 f"{len(queries) * cfg.search.max_pages} searches "
                 f"(monthly budget {cfg.search.monthly_budget}). Nothing was sent."
             )
+            if cfg.search.provider == "dataforseo":
+                from prospector.discovery.providers.dataforseo import estimate_cost
+
+                cost = sum(estimate_cost(q.query, cfg.search.max_pages) for q in queries)
+                typer.echo(f"Estimated cost: up to ${cost:.3f}")
             return
         seed_list = _load_seeds(app_ctx) if seeds else []
         factory = _session_factory(app_ctx)

@@ -9,7 +9,7 @@ in Postgres and exported as one CSV row per site.
 
 | It does | It never does |
 |---|---|
-| Search Google (via SerpAPI) for "write for us"-style pages in your niches | Send email or any other message |
+| Search Google (via DataForSEO or SerpApi) for "write for us"-style pages in your niches | Send email or any other message |
 | Merge your own seed list (CSV or Google Sheet) | Submit forms (contact forms are only *detected*) |
 | Read robots.txt first and obey it; skip sites whose terms forbid scraping | Log in, create accounts, or solve CAPTCHAs |
 | Wait 2–5 s between requests to a site, retry a limited number of times, identify itself with a contact email | Crawl pages robots.txt disallows |
@@ -44,7 +44,7 @@ Docker; the commands run on your computer (Windows, macOS or Linux) or in Docker
 ```bash
 python -m pip install uv
 uv sync                                  # add --extra browser / sheets / dashboard as needed
-cp .env.example .env                     # then fill in SERPAPI_KEY and USER_AGENT_CONTACT_EMAIL
+cp .env.example .env                     # then fill in the search login and USER_AGENT_CONTACT_EMAIL
 cp config.example.yaml config.yaml
 docker compose up -d --build             # Postgres, Redis, migrations, 4 workers, scheduler, backup
 uv run prospector stats
@@ -77,7 +77,8 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 | `DATABASE_URL` | yes | `postgresql+psycopg://prospector:prospector@localhost:55432/prospector` for the Docker database. Change the port with `POSTGRES_PORT` (and `REDIS_PORT`) |
 | `REDIS_URL` | yes | `redis://localhost:56379/0` (the port `docker-compose.yml` opens) |
 | `USER_AGENT_CONTACT_EMAIL` | to crawl | Put in the User-Agent (`ProspectorBot/1.0 (+contact: you@…)`) so site owners can reach you. Crawling refuses to start without it. |
-| `SERPAPI_KEY` | for `discover` | From serpapi.com. Only needed when `search.provider: serpapi`. |
+| `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | for `discover` | API login and API password from [app.dataforseo.com/api-access](https://app.dataforseo.com/api-access). The API password is generated for you; it is not your account password. Needed when `search.provider: dataforseo`. |
+| `SERPAPI_KEY` | for `discover` | Instead of the above, when `search.provider: serpapi`. From [serpapi.com/manage-api-key](https://serpapi.com/manage-api-key). |
 | `OLLAMA_URL` | no | e.g. `http://localhost:11434`. If it answers, guideline summaries come from a local LLM; otherwise from key sentences. |
 | `SENTRY_DSN` | no | Error reporting (no personal data or local variables are sent). |
 | `ALERT_WEBHOOK_URL` | no | Discord or Slack webhook (https only) for run summaries and error-rate alerts. |
@@ -92,9 +93,11 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 |---|---|---|
 | `niches` | 3 examples | Topics to search for, e.g. `digital marketing` |
 | `footprints` | 6 phrases | "write for us", "guest post", … combined with each niche |
-| `search.provider` | `serpapi` | `serpapi` or `dataforseo` (stub, see below) |
+| `search.provider` | `dataforseo` | `dataforseo` or `serpapi` |
+| `search.variants` | null | Query forms: `phrase`, `intitle`, `inurl`. null = all three for SerpApi, only `phrase` for DataForSEO, which charges 5 times the price for the other two |
+| `search.location_code` / `language_code` | 2840 / en | DataForSEO: country (2840 = United States) and language of the search |
 | `search.max_pages` | 3 | Pages per query. Each page is 1 paid search with about 10 results (Google ignores requests for more) |
-| `search.monthly_budget` | 250 | Hard cap on paid searches per calendar month. Discovery also stops when the SerpApi account is empty |
+| `search.monthly_budget` | 250 | Hard cap on paid searches per calendar month. Discovery also stops when the account is empty |
 | `crawl.min_delay` / `max_delay` | 2 / 5 | Random gap (s) between requests to one site; kept in Redis so it holds across workers; a longer robots.txt `Crawl-delay` wins |
 | `crawl.max_pages_per_site` | 25 | Page budget per site |
 | `crawl.sample_articles` | 5 | Guest articles inspected per site |
@@ -194,8 +197,8 @@ uv run prospector run
 ```
 
 `--niche` also accepts a phrase that is not in `niches`, for a one-off search. Each niche costs
-`footprints × 3 variants × max_pages` searches at most (6 × 3 × 3 = 54 with the
-defaults), counted against `monthly_budget`. Leads are tagged with their niche, so
+`footprints × variants × max_pages` searches at most, counted against `monthly_budget`: with
+the defaults 6 × 1 × 3 = 18 for DataForSEO and 6 × 3 × 3 = 54 for SerpApi. Leads are tagged with their niche, so
 `export --niche "cyber security"` gives just those.
 
 To add your own candidate sites, put them in `seeds.csv` (column `domain`) or the Google
@@ -205,8 +208,16 @@ Sheet set by `google_sheet_id`; `discover` merges them.
 
 Set `search.provider` in `config.yaml`. Two names are accepted:
 
-- `serpapi`, the default and only working provider (needs `SERPAPI_KEY`).
-- `dataforseo`, a stub: discovery stops with "not implemented yet".
+- `dataforseo` (needs `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`). Billed per page of 10
+  results from your balance: $0.004 for the first page of a query and $0.002 for each further
+  page (live method, price list of 22 December 2026). All pages of a query come in one request.
+  The first page includes a check for "poisoned" results, which Google shows to some automated
+  searches. For a hard limit in dollars, also set a daily limit in the
+  [DataForSEO panel](https://app.dataforseo.com/api-settings).
+- `serpapi` (needs `SERPAPI_KEY`). Billed per search from a monthly plan.
+
+With the example config (3 niches, 6 footprints, 3 pages) one full discovery costs at most
+18 queries x $0.008 = $0.144 with DataForSEO. `discover --dry-run` shows the estimate for yours.
 
 The Google Custom Search JSON API is deliberately not supported: it is closed to new
 customers and shuts down on 1 January 2027.
@@ -305,7 +316,8 @@ runs and CI.
 | `Cannot connect to the database` / `Cannot connect to Redis` | `docker compose up -d postgres redis`; check the URLs in `.env`. |
 | `Run … is not finished` | `prospector run --resume`, or `--abandon-previous` to start over. |
 | Discovery reports `budget this month: 250/250` and sends nothing | Wait for next month or raise `search.monthly_budget`. Already-run queries are cached, not re-billed. |
-| `SerpAPI rejected the API key` | Check `SERPAPI_KEY`; discovery stops instead of burning retries. |
+| `DataForSEO refused the login` / `SerpAPI rejected the API key` | Check `.env`. For DataForSEO use the API password from the API Access page, and verify the account first. Discovery stops instead of burning retries. |
+| `DataForSEO: no searches possible` | The balance is empty, or your own cost limit in the DataForSEO panel is reached. |
 | Many sites `skipped` | Read `skip_reason`: robots.txt, terms, 401/403 or Crawl-delay. This is intended behaviour. |
 | Pages look empty / labels `unknown` on JS-heavy sites | Install the `browser` extra (or use the Playwright image) so JS-only pages are rendered. |
 | Sites stuck in a run after a crash | `prospector run --resume`. Without it the workers recover them by themselves within about 10 minutes. |
@@ -319,7 +331,7 @@ runs and CI.
 
 ## Example output
 
-> To be filled in from the first real run (needs `SERPAPI_KEY`,
+> To be filled in from the first real run (needs the search login,
 > `USER_AGENT_CONTACT_EMAIL` and running Postgres/Redis):
 > `prospector export --min-confidence 0.6 --out - | head -4`
 
