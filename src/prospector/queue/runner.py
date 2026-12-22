@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import structlog
@@ -12,7 +13,7 @@ from prospector.config import AppConfig
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.connection import DEFAULT_PRIORITY
 from prospector.queue.dlq import DeadLetterRepo
-from prospector.queue.enqueue import clear_queues, enqueue_domain, no_live_workers
+from prospector.queue.enqueue import clear_queues, enqueue_domain, find_orphans
 from prospector.storage.db import session_scope
 from prospector.storage.models import SiteStatus
 from prospector.storage.repositories import WebsiteRepo
@@ -52,7 +53,7 @@ def _enqueue_all(
     domains: list[str],
     *,
     priority: int,
-    replace_abandoned: bool = False,
+    abandoned: Collection[str] = (),
 ) -> None:
     for domain in domains:
         if enqueue_domain(
@@ -61,7 +62,7 @@ def _enqueue_all(
             plan.run_id,
             config,
             priority=priority,
-            replace_abandoned=replace_abandoned,
+            replace_abandoned=domain in abandoned,
         ):
             plan.enqueued += 1
         else:
@@ -77,8 +78,14 @@ def start_run(
     limit: int | None = None,
     abandon_previous: bool = False,
     priority: int = DEFAULT_PRIORITY,
+    only: Collection[str] | None = None,
+    max_pages: int | None = None,
+    save_pages: bool = False,
 ) -> RunPlan:
-    """New run over every website with status ``new``."""
+    """New run over every website with status ``new`` (or just the ``only`` domains).
+
+    ``max_pages`` caps the pages per site for this run, below ``crawl.max_pages_per_site``.
+    """
     with session_scope(factory) as s:
         runs = RunRepo(s)
         previous = runs.latest_unfinished()
@@ -89,8 +96,14 @@ def start_run(
             dropped = clear_queues(conn)
             log.warning("run.abandoned", run_id=previous.run_id, dropped_jobs=dropped)
 
-        sites = WebsiteRepo(s).list_by_status(SiteStatus.NEW, limit=limit)
+        sites = WebsiteRepo(s).list_by_status(SiteStatus.NEW)
+        if only is not None:
+            sites = [w for w in sites if w.domain in only]
+        sites = sites[:limit] if limit else sites
         run = runs.create()
+        run.max_pages = max_pages
+        run.save_pages = save_pages
+        s.flush()
         runs.add_items(run.run_id, [w.id for w in sites])
         plan = RunPlan(run_id=run.run_id, items=len(sites))
         domains = [w.domain for w in sites]
@@ -112,8 +125,8 @@ def resume_run(
 ) -> RunPlan:
     """Re-enqueue every unfinished item of ``run_id`` (default: latest unfinished run).
 
-    Jobs still waiting in Redis are left alone (unique job ids). If no worker is alive,
-    jobs stuck in ``started`` were orphaned by a crash and are replaced.
+    Jobs still waiting in Redis, or running in a live worker, are left alone. Jobs whose
+    worker was killed are replaced; telling them apart can take ``queue.lock_ttl`` seconds.
     """
     with session_scope(factory) as s:
         runs = RunRepo(s)
@@ -125,14 +138,9 @@ def resume_run(
         items = runs.unfinished_items(run.run_id)
         plan = RunPlan(run_id=run.run_id, items=len(items), resumed=True)
 
-    _enqueue_all(
-        conn,
-        config,
-        plan,
-        [domain for _, domain in items],
-        priority=DEFAULT_PRIORITY,
-        replace_abandoned=no_live_workers(conn),
-    )
+    domains = [domain for _, domain in items]
+    orphans = find_orphans(conn, domains, config.queue.lock_ttl)
+    _enqueue_all(conn, config, plan, domains, priority=DEFAULT_PRIORITY, abandoned=orphans)
     log.info("run.resumed", run_id=plan.run_id, items=plan.items, enqueued=plan.enqueued)
     if not items:
         with session_scope(factory) as s:

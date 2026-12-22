@@ -13,7 +13,7 @@ from prospector.queue.jobs import WorkerContext
 from prospector.storage.db import make_session_factory, session_scope
 from prospector.storage.models import CrawlLog, SiteStatus
 from prospector.storage.repositories import Repos
-from tests.site_mock import BASE, DOMAIN, FakeClock, html, mount, read, text
+from tests.site_mock import BASE, DOMAIN, FakeClock, _timed, html, mount, read, text
 
 EMAIL = "ops@example.com"
 
@@ -135,7 +135,10 @@ async def test_disallowed_guidelines_page_is_skipped_not_site(clock) -> None:
     assert "guidelines" not in res.pages and not requested("/write-for-us/")
 
 
-@pytest.mark.parametrize(("code", "status"), [(403, SiteStatus.BLOCKED), (404, SiteStatus.FAILED)])
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [(401, SiteStatus.SKIPPED), (403, SiteStatus.SKIPPED), (404, SiteStatus.FAILED)],
+)
 @respx.mock
 async def test_homepage_errors(clock, code: int, status: SiteStatus) -> None:
     mount(respx.mock, {"/": html("no", code)}, clock=clock)
@@ -319,3 +322,159 @@ async def test_soft_404_guidelines_page_is_not_stored(clock) -> None:
     extraction = extract_result(res)
     assert extraction.guidelines is None  # ... but it isn't a guidelines page
     assert not any("write-for-us" in c.source_url for c in extraction.contacts)
+
+
+@pytest.mark.parametrize("code", [429, 500, 503])
+@respx.mock
+async def test_temporary_homepage_errors_are_retried_later(clock, code: int) -> None:
+    mount(respx.mock, {"/": html("busy", code)}, clock=clock)
+    with pytest.raises(TransientCrawlError, match=str(code)):
+        await crawl(clock)
+
+
+@respx.mock
+async def test_crawl_delay_applies_from_the_first_page(clock) -> None:
+    robots = "User-agent: *\nCrawl-delay: 9\n"
+    mount(respx.mock, {"/robots.txt": text(robots)}, clock=clock)
+    await crawl(clock, max_pages_per_site=3)
+    times = [t for t, _ in clock.request_times]
+    assert all(b - a >= 9 for a, b in zip(times, times[1:], strict=False)), times
+
+
+@respx.mock
+async def test_huge_crawl_delay_fetches_nothing_but_robots(clock) -> None:
+    mount(respx.mock, {"/robots.txt": text("User-agent: *\nCrawl-delay: 600\n")}, clock=clock)
+    await crawl(clock)
+    assert [str(c.request.url) for c in respx.calls] == [f"{BASE}/robots.txt"]
+
+
+@respx.mock
+async def test_redirect_loop_is_final_not_temporary(clock) -> None:
+    mount(respx.mock, {"/": html("", 302, location=f"{BASE}/")}, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.FAILED and "redirects" in res.reason
+
+
+@respx.mock
+async def test_site_on_a_private_address_is_skipped(clock) -> None:
+    from prospector.crawler.netguard import PrivateAddressError
+
+    error = PrivateAddressError(DOMAIN, "192.168.1.10")
+    respx.get(url__regex=r".*").mock(side_effect=error)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.SKIPPED and "192.168.1.10" in res.reason
+
+
+@respx.mock
+async def test_broken_links_and_responses_do_not_fail_the_site(clock) -> None:
+    home = read("home.html").replace("</body>", '<a href="https://[your-site]/x">bad</a></body>')
+    broken = httpx.Response(200, headers={"content-type": "text/html"}, text="x")
+    overrides = {"/": html(home), "/about/": httpx.DecodingError("bad gzip"), "/contact/": broken}
+    mount(respx.mock, overrides, clock=clock)
+    res = await crawl(clock)
+    assert res.status == SiteStatus.CRAWLED and "about" not in res.pages
+
+
+@respx.mock
+def test_run_page_cap_and_saved_pages(engine, tmp_path, monkeypatch) -> None:
+    from prospector.queue.checkpoint import RunRepo
+
+    monkeypatch.setenv("PROSPECTOR_DATA_DIR", str(tmp_path / "data"))
+    mount(respx.mock)
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        Repos(s).websites.upsert(DOMAIN, status="new")
+        run = RunRepo(s).create("capped")
+        run.max_pages, run.save_pages = 3, True
+    cfg = make_config(min_delay=0, max_delay=0, js_fallback=False)
+    crawl_site(DOMAIN, "capped", WorkerContext(cfg, factory, None, crawl_site, contact_email=EMAIL))
+    assert len(respx.calls) == 4  # robots.txt + 3 pages, although the config allows 25
+    folder = tmp_path / "data" / "pages" / "capped" / DOMAIN
+    assert len((folder / "index.jsonl").read_text().splitlines()) == 3
+    assert (folder / "01-homepage.html").read_text(encoding="utf-8") == read("home.html")
+
+
+def test_values_too_long_for_the_database_are_dropped_not_cut(repos) -> None:
+    from prospector.crawler.pipeline import _store_extraction
+    from prospector.extractors.contacts import FoundContact
+    from prospector.extractors.site import SiteExtraction
+    from prospector.extractors.site_info import SiteInfo
+    from prospector.storage.models import ContactType
+
+    wid = repos.websites.upsert(DOMAIN)
+    long_form = "https://x.typeform.com/" + "a" * 600
+    contacts = [FoundContact(ContactType.FORM, v, BASE) for v in (long_form, f"{BASE}/contact")]
+    _store_extraction(repos, wid, SiteExtraction(SiteInfo(site_name="n" * 400), contacts=contacts))
+    assert [c.value for c in repos.contacts.for_site(wid)] == [f"{BASE}/contact"]
+    assert len(repos.websites.get(DOMAIN).site_name) == 300
+
+
+@respx.mock
+async def test_site_without_https_is_crawled_over_http(clock) -> None:
+    """https:// refuses the connection; that must not count as "robots.txt unreachable"."""
+    respx.get(url__regex=r"^https://.*").mock(side_effect=httpx.ConnectError("refused"))
+    mount(respx.mock, clock=clock, base=f"http://{DOMAIN}")
+    res = await crawl(clock, max_pages_per_site=2)
+    assert res.status == SiteStatus.CRAWLED and res.base_url == f"http://{DOMAIN}"
+
+
+@respx.mock
+async def test_one_network_hiccup_on_robots_does_not_cost_the_site(clock) -> None:
+    """Live run: robots.txt failed once, so sites were lost or fell back to http://."""
+    robots = [httpx.ConnectError("hiccup"), text("busy", 503), text(read("robots.txt"))]
+    mount(respx.mock, {"/robots.txt": robots}, clock=clock)
+    res = await crawl(clock, max_pages_per_site=2, max_retries=2)
+    assert res.status == SiteStatus.CRAWLED and res.base_url == BASE
+
+
+def test_moved_guidelines_page_replaces_the_old_row(repos) -> None:
+    """Live run: http://…/write-for-us/ and https://…/write-for-us/ were both kept."""
+    from prospector.crawler.pipeline import _store_extraction
+    from prospector.extractors.guidelines import extract_guidelines
+    from prospector.extractors.site import SiteExtraction
+    from prospector.extractors.site_info import SiteInfo
+
+    wid = repos.websites.upsert(DOMAIN)
+    for scheme in ("http", "https"):
+        page = extract_guidelines(f"{scheme}://{DOMAIN}/write-for-us/", read("write-for-us.html"))
+        _store_extraction(repos, wid, SiteExtraction(SiteInfo(), guidelines=page))
+    assert [g.url for g in repos.guest_post_pages.for_site(wid)] == [f"{BASE}/write-for-us/"]
+
+
+@respx.mock
+async def test_redirected_robots_txt_keeps_the_delay(clock) -> None:
+    """Live run: robots.txt redirected to www., and the second request followed at once."""
+    www = f"https://www.{DOMAIN}"
+    rules = text("User-agent: *\nDisallow: /contact/\n")
+    route = respx.get(f"{www}/robots.txt")
+    route.mock(side_effect=_timed([rules], clock, "www-robots", repeat=True))
+    mount(respx.mock, {"/robots.txt": html("", 301, location=f"{www}/robots.txt")}, clock=clock)
+    sink = Sink()
+    res = await crawl(clock, sink, max_pages_per_site=6)
+    assert res.status == SiteStatus.CRAWLED
+    times = [t for t, _ in clock.request_times]
+    assert all(b - a >= 2 for a, b in zip(times, times[1:], strict=False)), times
+    assert len(sink.rows) >= len(respx.calls)  # every hop has its own row
+    assert not requested("/contact/")  # the rules behind the redirect apply
+
+
+@respx.mock
+async def test_logged_time_is_the_request_not_the_wait() -> None:
+    from prospector.crawler.fetcher import Fetcher
+    from prospector.crawler.rate_limiter import DomainRateLimiter
+
+    mount(respx.mock)
+    sink = Sink()
+    async with httpx.AsyncClient() as client:
+        limiter = DomainRateLimiter(0.4, 0.4)
+        await limiter.wait(DOMAIN)
+        fetcher = Fetcher(client, user_agent="Bot (+contact: a@b.co)", limiter=limiter, log=sink)
+        await fetcher.fetch(f"{BASE}/", "homepage")
+    assert [row[0] for row in sink.rows] == ["robots", "homepage"]
+    assert all(row[5] < 300 for row in sink.rows), sink.rows
+
+
+@respx.mock
+async def test_robots_redirect_loop_counts_as_no_rules(clock) -> None:
+    mount(respx.mock, {"/robots.txt": html("", 302, location="/robots.txt")}, clock=clock)
+    assert (await crawl(clock, max_pages_per_site=2)).status == SiteStatus.CRAWLED

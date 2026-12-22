@@ -7,6 +7,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 MIGRATIONS_DIR_ENV = "PROSPECTOR_MIGRATIONS_DIR"
 
@@ -31,6 +32,10 @@ def alembic_config(database_url: str) -> Config:
     cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     cfg.attributes["configure_logger"] = False
     return cfg
+
+
+def head_revision() -> str | None:
+    return ScriptDirectory(str(migrations_dir())).get_current_head()
 
 
 def upgrade(database_url: str, revision: str = "head") -> None:

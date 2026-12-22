@@ -185,7 +185,7 @@ def test_duplicate_keys_counts_extra_rows(engine) -> None:
 
 def test_e2e_tests_are_excluded_by_default() -> None:
     pytest_cfg = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]
-    assert "-m 'not e2e'" in pytest_cfg["ini_options"]["addopts"]
+    assert "-m 'not e2e and not docker'" in pytest_cfg["ini_options"]["addopts"]
     text = (ROOT / "tests/e2e/test_gold_set.py").read_text(encoding="utf-8")
     assert "pytestmark = pytest.mark.e2e" in text
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

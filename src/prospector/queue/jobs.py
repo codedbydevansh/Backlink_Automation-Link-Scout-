@@ -1,7 +1,8 @@
 """RQ job: process one domain.
 
 Flow per attempt:
-1. take the per-domain lock (another worker has it -> this duplicate exits quietly);
+1. take the per-domain lock, waiting for a dead worker's lock to expire; if another live
+   worker keeps it, the job fails with ``DomainBusyError`` and RQ retries it later;
 2. mark the run item ``running``;
 3. call the site handler (the crawler, phase 4+);
 4. success -> item ``done``; ``PermanentError`` -> straight to the DLQ;
@@ -42,6 +43,10 @@ HANDLER_ENV = "PROSPECTOR_SITE_HANDLER"
 DEFAULT_HANDLER = "prospector.crawler.pipeline:crawl_site"
 
 SiteHandler = Callable[[str, str, "WorkerContext"], Any]
+
+
+class DomainBusyError(Exception):
+    """Another live worker is crawling this domain: try again later."""
 
 
 class PermanentError(Exception):
@@ -141,10 +146,13 @@ def _process_domain(domain: str, run_id: str, job) -> str:
     wc = get_worker_context()
     started = time.monotonic()
 
-    lock = DomainLock(wc.redis, domain, wc.config.queue.lock_ttl)
-    if not lock.acquire():
+    ttl = wc.config.queue.lock_ttl
+    lock = DomainLock(wc.redis, domain, ttl)
+    # a lock left behind by a killed worker expires within ttl; never drop the site silently
+    if not lock.acquire(wait=ttl + 1):
         log.warning("job.locked", reason="another worker holds this domain")
-        return "locked"
+        raise DomainBusyError(f"{domain} is being crawled by another worker")
+    lock.keep_alive()
     try:
         try:
             website_id = _website_id(wc, domain)
@@ -167,6 +175,7 @@ def _process_domain(domain: str, run_id: str, job) -> str:
 
         with session_scope(wc.session_factory) as s:
             RunRepo(s).set_item_state(run_id, website_id, ItemState.DONE)
+            DeadLetterRepo(s).remove([website_id])  # an earlier failure is settled now
         _job_log(wc, website_id, run_id, "ok", started=started)
         log.info("job.done", result=result, duration_ms=int((time.monotonic() - started) * 1000))
         _after_item(wc, run_id, dead=False)

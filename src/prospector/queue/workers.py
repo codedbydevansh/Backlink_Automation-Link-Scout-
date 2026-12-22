@@ -2,7 +2,9 @@
 
 On Linux/macOS (Docker) each worker is an RQ ``Worker`` that forks a child per job, so a
 crash or timeout in one site cannot take the worker down. Windows has no ``fork`` and no
-``SIGALRM``: there we use ``SimpleWorker`` with a timer-based timeout.
+``SIGALRM``, so real workers refuse to start there: run them in Docker
+(``docker compose up -d worker``). ``make_worker`` still returns a ``SimpleWorker`` on
+Windows, which the unit tests use in-process.
 """
 
 from __future__ import annotations
@@ -35,8 +37,18 @@ def make_worker(conn: Redis, *, simple: bool | None = None) -> Worker:
     return worker
 
 
+class WorkersNotSupportedError(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Workers do not run on Windows (no fork). Run them in Docker: "
+            "docker compose up -d worker"
+        )
+
+
 def worker_main(redis_url: str, burst: bool) -> None:
     """Entry point of one worker process."""
+    if IS_WINDOWS:
+        raise WorkersNotSupportedError
     from prospector.observability.logging import configure_logging
     from prospector.observability.sentry import init_from_settings
 
@@ -55,6 +67,8 @@ def run_worker_pool(redis_url: str, count: int, *, burst: bool = True) -> None:
     """Start ``count`` worker processes and wait for them to exit."""
     if count <= 0:
         return
+    if IS_WINDOWS:
+        raise WorkersNotSupportedError
     if count == 1:
         worker_main(redis_url, burst)
         return

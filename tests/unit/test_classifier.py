@@ -108,14 +108,31 @@ def test_observed_counts_body_and_bio_only() -> None:
     assert obs.ratio == pytest.approx(0.4)
 
 
-def test_observed_duplicate_url_counts_once_followed_if_any() -> None:
+def test_domain_counts_once_per_article_followed_if_any() -> None:
     art = _article(
         ("https://a.com/", ["nofollow"], "body"),
         ("https://a.com/", [], "body"),
         ("https://b.com/", ["nofollow"], "body"),
         ("https://b.com/", ["nofollow"], "bio"),
     )
-    assert art.counts({"body", "bio"}) == (2, 1, 1)
+    assert art.domain_counts({"body", "bio"}) == (2, 1, 1)
+    assert art.counts({"body", "bio"}) == (4, 1, 3)  # raw: every link
+
+
+def test_one_article_with_many_links_cannot_decide_the_label() -> None:
+    spam = _article(*[(f"https://shop.partner.com/p{i}", [], "body") for i in range(20)])
+    others = [_article((f"https://site{i}.com/", ["nofollow"], "body")) for i in range(4)]
+    obs = observed_policy([spam, *others])
+    assert (obs.dofollow, obs.nofollow) == (1, 4)
+    assert (obs.raw_dofollow, obs.raw_nofollow) == (20, 4)
+    assert classify(StatedResult(NM), obs).label == FinalLabel.NOFOLLOW  # raw would say dofollow
+
+
+def test_private_suffix_sites_are_different_domains() -> None:
+    art = _article(
+        ("https://a.blogspot.com/x", [], "body"), ("https://b.blogspot.com/y", [], "body")
+    )
+    assert art.domain_counts() == (2, 2, 0)
 
 
 @pytest.mark.parametrize(("meta", "header"), [(True, False), (False, True)])
@@ -134,7 +151,8 @@ def test_observed_across_articles_and_from_rows() -> None:
     ]
     obs = observed_policy(arts)
     assert (obs.dofollow, obs.nofollow, obs.articles) == (1, 1, 2)
-    assert observed_from_counts([(1, 0), (0, 1), (0, 0)]) == obs
+    same = observed_from_counts([(1, 0), (0, 1), (0, 0)])
+    assert (same.dofollow, same.nofollow, same.articles) == (1, 1, 2)
     assert observed_policy([]).ratio is None
 
 
@@ -184,18 +202,23 @@ def _obs(do: int, no: int) -> ObservedResult:
         (S, _obs(0, 12), FinalLabel.NOFOLLOW, 0.9, False),  # sponsored == nofollow
         (U, _obs(0, 10), FinalLabel.NOFOLLOW, 0.9, False),
         # agree, fewer than 10 links
-        (D, _obs(4, 0), FinalLabel.DOFOLLOW, 0.7, False),
-        (N, _obs(0, 9), FinalLabel.NOFOLLOW, 0.7, False),
+        (D, _obs(4, 0), FinalLabel.DOFOLLOW, 0.75, False),
+        (N, _obs(0, 9), FinalLabel.NOFOLLOW, 0.75, False),
+        (D, _obs(3, 0), FinalLabel.DOFOLLOW, 0.75, False),  # 3 is enough
         # observed only
-        (NM, _obs(8, 2), FinalLabel.DOFOLLOW, 0.6, False),
-        (NM, _obs(5, 5), FinalLabel.MIXED, 0.6, False),
-        (NM, _obs(0, 1), FinalLabel.NOFOLLOW, 0.6, False),
+        (NM, _obs(8, 2), FinalLabel.DOFOLLOW, 0.7, False),
+        (NM, _obs(5, 5), FinalLabel.MIXED, 0.7, False),
+        (NM, _obs(0, 9), FinalLabel.NOFOLLOW, 0.6, False),
+        (NM, _obs(3, 0), FinalLabel.DOFOLLOW, 0.6, False),
         # stated only
-        (D, _obs(0, 0), FinalLabel.DOFOLLOW, 0.4, False),
-        (N, _obs(0, 0), FinalLabel.NOFOLLOW, 0.4, False),
-        (S, _obs(0, 0), FinalLabel.NOFOLLOW, 0.4, False),
+        (D, _obs(0, 0), FinalLabel.DOFOLLOW, 0.4, True),
+        (N, _obs(0, 0), FinalLabel.NOFOLLOW, 0.4, True),
+        (S, _obs(0, 0), FinalLabel.NOFOLLOW, 0.4, True),
+        # fewer than 3 links: treated as not observed, even when they contradict
+        (D, _obs(0, 2), FinalLabel.DOFOLLOW, 0.4, True),
+        (NM, _obs(2, 0), FinalLabel.UNKNOWN, 0.0, True),
         # nothing
-        (NM, _obs(0, 0), FinalLabel.UNKNOWN, 0.0, False),
+        (NM, _obs(0, 0), FinalLabel.UNKNOWN, 0.0, True),
         # disagree: trust observed, 0.5, review
         (D, _obs(0, 12), FinalLabel.NOFOLLOW, 0.5, True),
         (N, _obs(12, 0), FinalLabel.DOFOLLOW, 0.5, True),
@@ -214,9 +237,12 @@ def test_policy_fields() -> None:
     assert c.as_policy_fields() == {
         "stated_policy": D,
         "stated_evidence": "One dofollow link.",
+        "stated_source_url": None,
         "observed_dofollow": 3,
         "observed_nofollow": 1,
         "observed_ratio": 0.75,
+        "raw_dofollow": 0,
+        "raw_nofollow": 0,
         "final_label": FinalLabel.MIXED,
         "confidence": 0.5,
         "needs_review": True,
@@ -226,11 +252,34 @@ def test_policy_fields() -> None:
 def test_classify_site_uses_guidelines_text_and_articles() -> None:
     page = (FIX / "site" / "write-for-us.html").read_text(encoding="utf-8")
     guidelines = extract_guidelines("https://examplesite.com/write-for-us/", page)
-    ex = SiteExtraction(SiteInfo(), guidelines, [], [_article(("https://a.com/", [], "body"))])
+    links = [(f"https://site{i}.com/", [], "body") for i in range(3)]
+    ex = SiteExtraction(SiteInfo(), guidelines, [], [_article(*links)])
     c = classify_site(ex)
     assert c.stated.policy == D
     assert c.stated.evidence == "We allow one dofollow link to your website in the author bio."
-    assert (c.label, c.confidence) == (FinalLabel.DOFOLLOW, 0.7)
+    assert (c.label, c.confidence) == (FinalLabel.DOFOLLOW, 0.75)
 
     no_guidelines = classify_site(SiteExtraction(SiteInfo()))
     assert (no_guidelines.label, no_guidelines.stated.policy) == (FinalLabel.UNKNOWN, NM)
+
+
+@pytest.mark.parametrize(
+    ("text", "policy"),
+    [
+        ("We do not offer dofollow links.", N),
+        ("There are no nofollow links on our blog.", D),
+        ("NOFOLLOW links only.", N),
+        ("Not only do we offer dofollow links, we also share your post.", D),
+        ("Dofollow links: no.", N),
+        ("Dofollow links cannot be provided.", N),
+        ("Dofollow links will not be added.", N),
+        ("No more than one dofollow link per article.", D),
+        ("You can't include more than 2 do-follow links.", D),
+        ("Do you offer dofollow links?", NM),  # a question states nothing
+        ("Do you offer dofollow links? No, all links carry a tag.", N),
+        ("Do you offer dofollow links? Yes, one per post.", D),
+        ("Are links nofollow? No.", D),
+    ],
+)
+def test_stated_policy_wording(text, policy) -> None:
+    assert stated_policy(text).policy == policy

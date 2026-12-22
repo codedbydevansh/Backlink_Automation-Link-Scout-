@@ -14,10 +14,13 @@ footprints:
   - "guest author guidelines"
 
 search:
-  provider: serpapi          # serpapi | dataforseo
-  results_per_query: 10
-  max_pages: 3
-  monthly_budget: 250        # max paid search requests per calendar month
+  provider: dataforseo       # dataforseo | serpapi (login or key in .env)
+  max_pages: 3               # per query; each page is 1 paid search with about 10 results
+  monthly_budget: 250        # max paid searches (pages) per calendar month
+  variants: null             # query forms: phrase, intitle, inurl. null = all for serpapi, only
+                             # phrase for dataforseo (it charges 5x for intitle: and inurl:)
+  location_code: 2840        # dataforseo: country to search from (2840 = United States)
+  language_code: en          # dataforseo: search language
 
 crawl:
   min_delay: 2               # seconds, per domain
@@ -46,13 +49,13 @@ alerts:                      # sent to ALERT_WEBHOOK_URL (Discord or Slack) if s
 
 schedule:                    # docker compose "scheduler" service
   run_at: "02:00"            # daily, UTC: purge -> discover -> queue a crawl run
-  discover: true             # needs SERPAPI_KEY; the monthly budget still applies
+  discover: true             # needs the search login; the monthly budget applies
   purge_contacts_months: 12  # data retention; null keeps contacts forever
 
 queue:
   retry_intervals: [60, 300, 900]   # wait before retry 1, 2, 3 (crawl.max_retries retries)
   job_timeout: 1800                 # one site may take at most this many seconds
-  lock_ttl: 1800                    # per-domain lock expiry; must be >= job_timeout
+  lock_ttl: 60                      # a killed worker's site is free again after this long
 
 # Domains never worth crawling (social networks, publishing platforms, marketplaces).
 blocklist:

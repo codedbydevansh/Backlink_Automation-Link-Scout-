@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from prospector.config import AppContext, ConfigError
+from prospector.discovery.providers import dataforseo, serpapi
 from prospector.discovery.providers.base import (
     AuthError,
     FatalProviderError,
@@ -31,15 +32,36 @@ __all__ = [
 ]
 
 
-def make_provider(ctx: AppContext) -> SearchProvider:
-    """Build the provider named in config, with its credentials from .env."""
+# search.provider -> how to read a saved response of that provider
+RESPONSE_PARSERS = {
+    "serpapi": serpapi.parse_response,
+    "dataforseo": dataforseo.parse_response,
+}
+
+
+def make_provider(
+    ctx: AppContext, *, pages: int | None = None, max_retries: int = 3
+) -> SearchProvider:
+    """Build the provider named in config, with its credentials from .env.
+
+    ``pages``: pages per query (default ``search.max_pages``), for providers that fetch
+    them all in one request.
+    """
     search = ctx.config.search
     if search.provider == "serpapi":
         return SerpApiProvider(
             ctx.require_search_key().get_secret_value(),
-            results_per_page=search.results_per_query,
-            timeout=ctx.config.crawl.timeout,
+            timeout=60,
+            max_retries=max_retries,
         )
     if search.provider == "dataforseo":
-        return DataForSeoProvider()
+        login, password = ctx.require_dataforseo_login()
+        return DataForSeoProvider(
+            login.get_secret_value(),
+            password.get_secret_value(),
+            pages=pages or search.max_pages,
+            location_code=search.location_code,
+            language_code=search.language_code,
+            max_retries=max_retries,
+        )
     raise ConfigError(f"unknown search provider {search.provider!r}")  # pragma: no cover

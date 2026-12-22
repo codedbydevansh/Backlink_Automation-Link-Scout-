@@ -2,7 +2,8 @@
 
 Playwright is an optional extra (``uv sync --extra browser`` + ``playwright install
 chromium``). The renderer only *navigates* (GET) and reads the DOM: it never clicks,
-types or submits anything.
+types or submits anything. Page scripts are held to the same rules: requests other than GET
+and requests to non-public addresses are blocked.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import re
 
 from prospector.crawler.html import soup_of
+from prospector.crawler.netguard import is_public_url
 
 MIN_TEXT_CHARS = 300
 _SHELL_MARKERS = re.compile(
@@ -32,6 +34,16 @@ def looks_js_rendered(html: str) -> bool:
     if _ENABLE_JS.search(noscript) or _SHELL_MARKERS.search(html):
         return True
     return scripts >= 3 or (text_len < 50 and scripts >= 1)
+
+
+async def guard_route(route) -> None:
+    """Playwright route handler: only GET, only http(s), only public addresses."""
+    request = route.request
+    allowed = request.method == "GET" and request.url.startswith(("http://", "https://"))
+    if allowed and await is_public_url(request.url):
+        await route.continue_()
+    else:
+        await route.abort()
 
 
 class PlaywrightRenderer:
@@ -58,6 +70,7 @@ class PlaywrightRenderer:
             browser = await pw.chromium.launch(headless=True)
             try:
                 context = await browser.new_context(user_agent=self.user_agent)
+                await context.route("**/*", guard_route)
                 page = await context.new_page()
                 await page.goto(url, wait_until="networkidle", timeout=self.timeout_ms)
                 return await page.content()

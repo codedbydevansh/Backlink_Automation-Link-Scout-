@@ -136,3 +136,13 @@ def test_title_fallbacks() -> None:
     assert extract_article("https://s.com/a/", page, "s.com").title == "Fallback Title"
     page = '<html><head><meta property="og:title" content="OG Title"></head></html>'
     assert extract_article("https://s.com/a/", page, "s.com").title == "OG Title"
+
+
+def test_related_card_before_the_article_is_not_the_article() -> None:
+    page = f"""<body><article class="teaser">A teaser of some other post, long enough to count
+    <a href="https://teaser-link.com/">x</a></article>
+    <article><h1>Real post</h1><p>{"Body text. " * 40}<a href="https://source.org/">s</a></p>
+    </article></body>"""
+    art = extract_article("https://a.com/real-post", page, "a.com")
+    assert art.title == "Real post"
+    assert [lk.url for lk in art.links if lk.zone == "body"] == ["https://source.org/"]

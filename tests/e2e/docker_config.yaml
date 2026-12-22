@@ -1,0 +1,13 @@
+# Used by docker-compose.test.yml: production delays, few pages, quick retries.
+niches: [web development]
+footprints: [write for us]
+crawl:
+  min_delay: 2
+  max_delay: 2.5
+  max_retries: 1
+  max_pages_per_site: 9
+  js_fallback: false
+queue:
+  retry_intervals: [2]
+  lock_ttl: 15
+seed_csv: /tests/e2e/docker_seeds.csv

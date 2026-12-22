@@ -20,3 +20,6 @@ exports/
 
 # e2e gold-set report (local run output)
 tests/e2e/report.md
+
+# saved search responses, page copies, smoke-test files
+data/

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from prospector.classifier.final import Classification, classify
 from prospector.classifier.observed import ObservedResult, observed_policy
 from prospector.classifier.stated import StatedResult, stated_policy
@@ -10,8 +12,10 @@ from prospector.config import ClassifierConfig
 
 def classify_site(extraction, cfg: ClassifierConfig | None = None) -> Classification:
     """Classify a :class:`~prospector.extractors.site.SiteExtraction`."""
-    text = extraction.guidelines.text if extraction.guidelines is not None else None
-    return classify(stated_policy(text), observed_policy(extraction.articles), cfg)
+    page = extraction.guidelines
+    stated = stated_policy(page.text if page is not None else None)
+    result = classify(stated, observed_policy(extraction.articles), cfg)
+    return replace(result, stated_source_url=page.url if page is not None else None)
 
 
 __all__ = [

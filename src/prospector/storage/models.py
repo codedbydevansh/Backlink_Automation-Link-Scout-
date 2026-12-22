@@ -187,9 +187,13 @@ class LinkPolicy(Base):
         String(20), nullable=False, default=StatedPolicy.NOT_MENTIONED.value
     )
     stated_evidence: Mapped[str | None] = mapped_column(Text)
+    stated_source_url: Mapped[str | None] = mapped_column(Text)  # page with that sentence
     observed_dofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     observed_nofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     observed_ratio: Mapped[float | None] = mapped_column(Float)
+    # observed_* count each external domain once per article; raw_* count every link
+    raw_dofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    raw_nofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     final_label: Mapped[str] = mapped_column(
         String(20), nullable=False, default=FinalLabel.UNKNOWN.value, index=True
     )
@@ -232,6 +236,9 @@ class SampleArticle(Base):
     outbound_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     dofollow_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     nofollow_links: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # the same links, each external domain counted once: what the classifier uses
+    dofollow_domains: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    nofollow_domains: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # every outbound link: [{"url", "rel": [...], "anchor", "zone"}]; zone lets the
     # classifier count only links in the article body
     links: Mapped[list[dict] | None] = mapped_column(JSON)
@@ -281,6 +288,10 @@ class CrawlRun(Base):
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # hard cap on pages per site for this run (smoke test); null = crawl.max_pages_per_site
+    max_pages: Mapped[int | None] = mapped_column(Integer)
+    # keep a copy of every fetched page, to check the extracted facts by hand
+    save_pages: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class RunItem(Base):
@@ -329,4 +340,5 @@ class SearchQuery(Base):
     provider: Mapped[str] = mapped_column(String(30), nullable=False)
     page: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     results_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    has_more: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     run_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)

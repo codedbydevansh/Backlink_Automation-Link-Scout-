@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,10 @@ class SearchResult:
 class SearchPage:
     results: list[SearchResult] = field(default_factory=list)
     has_more: bool = False
+    raw: dict[str, Any] | None = None  # the provider's response, without credentials
+    # results on each page, when one request returned several (each page is a paid search)
+    page_counts: tuple[int, ...] = ()
+    cost_usd: float = 0.0  # what the provider says it charged, if it says so
 
 
 class SearchProviderError(Exception):
@@ -44,9 +49,19 @@ class SearchProvider(ABC):
     """One page of organic results per call. Pages are 1-based."""
 
     name: str
+    pages_per_request: int = 1  # pages that one ``search`` call returns and bills
 
     @abstractmethod
     async def search(self, query: str, page: int = 1) -> SearchPage: ...
+
+    def estimate_cost(self, query: str) -> float | None:
+        """Most one ``search`` call can cost in USD; None for plans billed per search."""
+        return None
+
+    async def remaining_searches(self) -> int | None:
+        """Paid searches left on the account; None if the provider cannot tell.
+        Must not cost a search."""
+        return None
 
     async def aclose(self) -> None:  # noqa: B027 - optional hook
         """Release network resources."""

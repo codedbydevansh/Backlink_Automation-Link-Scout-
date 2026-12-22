@@ -9,7 +9,7 @@ in Postgres and exported as one CSV row per site.
 
 | It does | It never does |
 |---|---|
-| Search Google (via SerpAPI) for "write for us"-style pages in your niches | Send email or any other message |
+| Search Google (via DataForSEO or SerpApi) for "write for us"-style pages in your niches | Send email or any other message |
 | Merge your own seed list (CSV or Google Sheet) | Submit forms (contact forms are only *detected*) |
 | Read robots.txt first and obey it; skip sites whose terms forbid scraping | Log in, create accounts, or solve CAPTCHAs |
 | Wait 2–5 s between requests to a site, retry a limited number of times, identify itself with a contact email | Crawl pages robots.txt disallows |
@@ -38,36 +38,47 @@ Runs are checkpointed, so a crash or Ctrl-C loses nothing: `prospector run --res
 
 ## Setup
 
-Needs Python 3.11+, Postgres 16 and Redis 7 (Docker Compose provides both).
+Needs Docker Desktop (running) and Python 3.11+. Postgres, Redis and the crawl workers run in
+Docker; the commands run on your computer (Windows, macOS or Linux) or in Docker.
 
 ```bash
 python -m pip install uv
 uv sync                                  # add --extra browser / sheets / dashboard as needed
-cp .env.example .env                     # then fill it in, see below
+cp .env.example .env                     # then fill in the search login and USER_AGENT_CONTACT_EMAIL
 cp config.example.yaml config.yaml
-docker compose up -d postgres redis
-uv run prospector init-db
-uv run prospector --help
+docker compose up -d --build             # Postgres, Redis, migrations, 4 workers, scheduler, backup
+uv run prospector stats
+```
+
+`docker compose up -d` also starts the **scheduler**: once a day at 02:00 UTC it runs a paid
+discovery. For manual runs only, start `docker compose up -d --build worker` instead.
+
+Then prove the setup with one small live run. It has hard limits (3 searches in total, 5 sites,
+8 pages per site); the first run spends 1 search and repeats are free:
+
+```bash
+uv run prospector smoke-test
 ```
 
 Optional extras:
 
 | Extra | Adds | Install |
 |---|---|---|
-| `browser` | Playwright, for sites that only render with JavaScript | `uv sync --extra browser && uv run playwright install chromium` |
+| `browser` | Playwright, for sites that only render with JavaScript | Docker: `PROSPECTOR_TARGET=playwright` in `.env`, then `docker compose up -d --build` |
 | `sheets` | gspread: seed list from / export to Google Sheets | `uv sync --extra sheets` |
 | `dashboard` | Streamlit dashboard | `uv sync --extra dashboard` |
 
-Without them the matching feature is skipped with a log message; nothing breaks.
+Ollama, Google Sheets, Sentry and webhooks are off until you configure them; nothing needs them.
 
 ### `.env` (secrets; never commit it)
 
 | Variable | Required | What it is |
 |---|---|---|
-| `DATABASE_URL` | yes | `postgresql+psycopg://user:pass@host:5432/db` (SQLite works for experiments) |
-| `REDIS_URL` | yes | `redis://localhost:6379/0` |
+| `DATABASE_URL` | yes | `postgresql+psycopg://prospector:prospector@localhost:55432/prospector` for the Docker database. Change the port with `POSTGRES_PORT` (and `REDIS_PORT`) |
+| `REDIS_URL` | yes | `redis://localhost:56379/0` (the port `docker-compose.yml` opens) |
 | `USER_AGENT_CONTACT_EMAIL` | to crawl | Put in the User-Agent (`ProspectorBot/1.0 (+contact: you@…)`) so site owners can reach you. Crawling refuses to start without it. |
-| `SERPAPI_KEY` | for `discover` | From serpapi.com. Only needed when `search.provider: serpapi`. |
+| `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | for `discover` | API login and API password from [app.dataforseo.com/api-access](https://app.dataforseo.com/api-access). The API password is generated for you; it is not your account password. Needed when `search.provider: dataforseo`. |
+| `SERPAPI_KEY` | for `discover` | Instead of the above, when `search.provider: serpapi`. From [serpapi.com/manage-api-key](https://serpapi.com/manage-api-key). |
 | `OLLAMA_URL` | no | e.g. `http://localhost:11434`. If it answers, guideline summaries come from a local LLM; otherwise from key sentences. |
 | `SENTRY_DSN` | no | Error reporting (no personal data or local variables are sent). |
 | `ALERT_WEBHOOK_URL` | no | Discord or Slack webhook (https only) for run summaries and error-rate alerts. |
@@ -82,13 +93,15 @@ Without them the matching feature is skipped with a log message; nothing breaks.
 |---|---|---|
 | `niches` | 3 examples | Topics to search for, e.g. `digital marketing` |
 | `footprints` | 6 phrases | "write for us", "guest post", … combined with each niche |
-| `search.provider` | `serpapi` | `serpapi` or `dataforseo` (stub, see below) |
-| `search.results_per_query` / `max_pages` | 10 / 3 | Results per request, pages per query |
-| `search.monthly_budget` | 250 | Hard cap on paid search requests per calendar month |
-| `crawl.min_delay` / `max_delay` | 2 / 5 | Random gap (s) between requests to one site; a longer robots.txt `Crawl-delay` wins |
+| `search.provider` | `dataforseo` | `dataforseo` or `serpapi` |
+| `search.variants` | null | Query forms: `phrase`, `intitle`, `inurl`. null = all three for SerpApi, only `phrase` for DataForSEO, which charges 5 times the price for the other two |
+| `search.location_code` / `language_code` | 2840 / en | DataForSEO: country (2840 = United States) and language of the search |
+| `search.max_pages` | 3 | Pages per query. Each page is 1 paid search with about 10 results (Google ignores requests for more) |
+| `search.monthly_budget` | 250 | Hard cap on paid searches per calendar month. Discovery also stops when the account is empty |
+| `crawl.min_delay` / `max_delay` | 2 / 5 | Random gap (s) between requests to one site; kept in Redis so it holds across workers; a longer robots.txt `Crawl-delay` wins |
 | `crawl.max_pages_per_site` | 25 | Page budget per site |
 | `crawl.sample_articles` | 5 | Guest articles inspected per site |
-| `crawl.recrawl_after_days` | 30 | Discovery skips sites crawled more recently |
+| `crawl.recrawl_after_days` | 30 | Discovery skips sites crawled more recently. Sites with status `skipped` are never queued again |
 | `classifier.dofollow_threshold` / `nofollow_threshold` | 0.8 / 0.2 | Observed followed-link ratio for each label |
 | `blocklist` | social, platforms, marketplaces | Domains never crawled |
 | `seed_csv` / `google_sheet_id` | `seeds.csv` / none | Your own candidate sites (one `domain` column) |
@@ -105,12 +118,13 @@ All commands accept `--config path/to/config.yaml` (default: `$PROSPECTOR_CONFIG
 | Command | What it does |
 |---|---|
 | `prospector init-db` | Create or upgrade the schema (Alembic `upgrade head`). Safe to re-run. |
-| `prospector discover [--niche "digital marketing"] [--dry-run] [--no-seeds]` | Search for every niche × footprint (or one niche), merge seeds, drop blocklisted and recently crawled domains, store the rest as `new`. `--dry-run` prints the queries and worst-case cost and sends nothing. Queries already run this month are not paid for again. |
-| `prospector run [--workers 4] [--limit N]` | Start a run over every `new` site: one queued job per domain, processed by N local worker processes. `--workers 0` only enqueues (workers run elsewhere, e.g. Docker). |
-| `prospector run --resume [--run-id ID]` | Continue the latest (or given) unfinished run after a crash or Ctrl-C. |
+| `prospector discover [--niche "digital marketing"] [--dry-run] [--no-seeds]` | Search for every niche × footprint (or one niche), merge seeds, drop blocklisted and recently crawled domains, store the rest as `new`. Prints the planned number of searches and what the account has left before it sends anything; `--dry-run` stops there. Queries already run this month are not paid for again. |
+| `prospector run [--limit N] [--wait]` | Start a run over every `new` site: one queued job per domain, crawled by the Docker workers. `--wait` follows it to the end. `--workers N` starts workers in this process instead (Linux/macOS only). |
+| `prospector run --resume [--run-id ID]` | Continue the latest (or given) unfinished run after a crash. Sites of a killed worker are found and queued again (can take a minute). |
 | `prospector run --abandon-previous` | Close an unfinished run, drop its queued jobs, start fresh. |
 | `prospector retry-failed [--limit N] [--workers 0]` | Move dead-lettered sites (out of retries) into a new low-priority run. |
-| `prospector worker [--burst]` | One long-lived worker; what the Docker `worker` containers run. |
+| `prospector worker [--burst]` | One long-lived worker; what the Docker `worker` containers run. Does not start on Windows. |
+| `prospector smoke-test` | One small live run with hard limits, then a report: labels, contacts, skip reasons, duplicates, searches used. Copies of the pages are kept in `data/pages/` to check by hand. |
 | `prospector review` | Walk the review queue (needs review, or confidence < 0.6): shows evidence, then **c**onfirm / **d**ofollow / **n**ofollow / **m**ixed / **u**nknown / **s**kip / **q**uit. |
 | `prospector review --list` | Only list the queue. Filters: `--niche`, `--label`, `--limit`. |
 | `prospector review --domain site.com --set dofollow --note "checked 3 posts"` | Non-interactive review of one site (or `--confirm` the current label). A reviewed label is never overwritten by a later crawl. |
@@ -127,7 +141,7 @@ All commands accept `--config path/to/config.yaml` (default: `$PROSPECTOR_CONFIG
 ```bash
 uv run prospector discover --niche "digital marketing" --dry-run   # see the cost first
 uv run prospector discover --niche "digital marketing"
-uv run prospector run --workers 4
+uv run prospector run --wait
 uv run prospector stats
 uv run prospector review
 uv run prospector export --label dofollow --min-confidence 0.7 --out leads.csv
@@ -139,9 +153,8 @@ uv run prospector export --label dofollow --min-confidence 0.7 --out leads.csv
 |---|---|
 | `new` | Found, not crawled yet |
 | `crawled` | Crawled and classified |
-| `skipped` | Deliberately not crawled: robots.txt disallows the homepage, the terms forbid scraping (the sentence is saved as evidence), `Crawl-delay` too long, or the homepage redirects to another site |
-| `blocked` | The homepage refused us (HTTP 401, 403 or 429) |
-| `failed` | Errors after all retries; listed in the dead-letter queue for `retry-failed` |
+| `skipped` | Deliberately not crawled: robots.txt disallows the homepage, the terms forbid scraping (the sentence is saved as evidence), HTTP 401/403, `Crawl-delay` too long, a non-public address, or a redirect to another site. Never retried automatically |
+| `failed` | The homepage is gone, or a temporary problem (timeout, 429, 5xx) outlasted all retries; the latter are in the dead-letter queue for `retry-failed` |
 
 `skip_reason` always says why.
 
@@ -154,17 +167,20 @@ uv run prospector export --label dofollow --min-confidence 0.7 --out leads.csv
    body or author bio count (navigation, sidebar, footer, share buttons and same-site links
    are ignored). `rel` containing `nofollow`, `sponsored` or `ugc` counts as nofollow; a page
    with `meta robots nofollow` or an `X-Robots-Tag: nofollow` header makes all links nofollow.
-   Followed ratio ≥ 0.8 → dofollow, ≤ 0.2 → nofollow, otherwise mixed.
+   Each external domain counts once per article, so one article full of links to one site
+   cannot decide the label (raw counts are stored too). Followed ratio ≥ 0.8 → dofollow,
+   ≤ 0.2 → nofollow, otherwise mixed. Fewer than 3 links count as no observation.
 3. **Final label and confidence**:
 
 | Situation | Label | Confidence |
 |---|---|---|
-| Stated and observed agree, 10+ links seen | that label | 0.9 |
-| Agree, fewer than 10 links | that label | 0.7 |
-| Only observed links | observed | 0.6 |
-| Only a statement | stated | 0.4 |
-| They disagree | observed | 0.5, flagged for review |
-| Nothing to go on | unknown | 0.0 |
+| Stated and observed agree, 10+ links | that label | 0.9 |
+| Stated and observed agree, 3-9 links | that label | 0.75 |
+| Only observed, 10+ links | observed | 0.7 |
+| Only observed, 3-9 links | observed | 0.6 |
+| They disagree (`mixed` with any statement counts) | observed | 0.5, review |
+| Only a statement | stated | 0.4, review |
+| Nothing to go on | unknown | 0.0, review |
 | Reviewed by a person | your label | 1.0 |
 
 ## Common changes
@@ -181,8 +197,8 @@ uv run prospector run
 ```
 
 `--niche` also accepts a phrase that is not in `niches`, for a one-off search. Each niche costs
-`footprints × 3 variants × max_pages` searches at most (6 × 3 × 3 = 54 with the
-defaults), counted against `monthly_budget`. Leads are tagged with their niche, so
+`footprints × variants × max_pages` searches at most, counted against `monthly_budget`: with
+the defaults 6 × 1 × 3 = 18 for DataForSEO and 6 × 3 × 3 = 54 for SerpApi. Leads are tagged with their niche, so
 `export --niche "cyber security"` gives just those.
 
 To add your own candidate sites, put them in `seeds.csv` (column `domain`) or the Google
@@ -192,8 +208,16 @@ Sheet set by `google_sheet_id`; `discover` merges them.
 
 Set `search.provider` in `config.yaml`. Two names are accepted:
 
-- `serpapi`, the default and only working provider (needs `SERPAPI_KEY`).
-- `dataforseo`, a stub: discovery stops with "not implemented yet".
+- `dataforseo` (needs `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD`). Billed per page of 10
+  results from your balance: $0.004 for the first page of a query and $0.002 for each further
+  page (live method, price list of 22 December 2026). All pages of a query come in one request.
+  The first page includes a check for "poisoned" results, which Google shows to some automated
+  searches. For a hard limit in dollars, also set a daily limit in the
+  [DataForSEO panel](https://app.dataforseo.com/api-settings).
+- `serpapi` (needs `SERPAPI_KEY`). Billed per search from a monthly plan.
+
+With the example config (3 niches, 6 footprints, 3 pages) one full discovery costs at most
+18 queries x $0.008 = $0.144 with DataForSEO. `discover --dry-run` shows the estimate for yours.
 
 The Google Custom Search JSON API is deliberately not supported: it is closed to new
 customers and shuts down on 1 January 2027.
@@ -232,8 +256,11 @@ docker compose run --rm app export --label dofollow --out /exports/leads.csv   #
 - For JavaScript rendering, build the Playwright image:
   `PROSPECTOR_TARGET=playwright docker compose up -d --build`.
 - To reach Ollama on the host, set `OLLAMA_URL=http://host.docker.internal:11434`.
-- Restore a backup:
-  `docker compose exec -T postgres pg_restore --clean --if-exists -U prospector -d prospector < backups/prospector-<stamp>.dump`
+- Take a backup now: `docker compose exec backup sh /scripts/backup.sh`
+- Restore a backup into a second database, to check it without touching the real one:
+  `docker compose exec postgres createdb -U prospector restore_check`, then
+  `docker compose exec backup pg_restore --no-owner -d restore_check /backups/prospector-<stamp>.dump`.
+  To replace the real data, use `--clean --if-exists -d prospector` instead.
 
 CI (`.github/workflows/ci.yml`) runs ruff, pytest on Python 3.11 and 3.13, ShellCheck and
 a Compose check on every push and PR. On `main` it also builds both images.
@@ -241,9 +268,20 @@ a Compose check on every push and PR. On `main` it also builds both images.
 ## Tests
 
 ```bash
-uv run pytest            # unit tests: no internet (respx + saved HTML fixtures, fakeredis, SQLite)
+uv run pytest            # no internet: unit tests plus the offline end-to-end test
 uv run ruff check .
 ```
+
+The offline end-to-end test (`tests/e2e/test_offline_flow.py`) runs the whole flow, from
+discovery to export, over ten fake sites on a local server.
+
+By default the database tests use SQLite and fakeredis. Set `TEST_DATABASE_URL` and
+`TEST_REDIS_URL` to run the same tests on real servers (throwaway ones: that Redis database
+is emptied). CI does both.
+
+`uv run pytest -m docker -s` starts a separate Docker stack with fake sites, kills a worker in
+the middle of a site, resumes the run, and checks the 2 s delay in `crawl_log`. Build the
+image first: `docker compose build app`.
 
 ### End-to-end test with the gold set
 
@@ -275,25 +313,33 @@ runs and CI.
 |---|---|
 | `DATABASE_URL: Field required` or another config error at start-up | Create `.env` from `.env.example`. The message names the bad key. |
 | `USER_AGENT_CONTACT_EMAIL is not set; refusing to crawl` | Set it in `.env`. It is required for polite crawling. |
-| `could not connect to server` / Redis `Connection refused` | `docker compose up -d postgres redis`; check the URLs in `.env`. |
+| `Cannot connect to the database` / `Cannot connect to Redis` | `docker compose up -d postgres redis`; check the URLs in `.env`. |
 | `Run … is not finished` | `prospector run --resume`, or `--abandon-previous` to start over. |
 | Discovery reports `budget this month: 250/250` and sends nothing | Wait for next month or raise `search.monthly_budget`. Already-run queries are cached, not re-billed. |
-| `SerpAPI rejected the API key` | Check `SERPAPI_KEY`; discovery stops instead of burning retries. |
-| Many sites `skipped` | Read `skip_reason`: robots.txt, terms or Crawl-delay. This is intended behaviour. |
-| Many sites `blocked` (401/403/429) | The site rejects bots. They are not retried around; drop them or contact the owner yourself. |
+| `DataForSEO refused the login` / `SerpAPI rejected the API key` | Check `.env`. For DataForSEO use the API password from the API Access page, and verify the account first. Discovery stops instead of burning retries. |
+| `DataForSEO: no searches possible` | The balance is empty, or your own cost limit in the DataForSEO panel is reached. |
+| Many sites `skipped` | Read `skip_reason`: robots.txt, terms, 401/403 or Crawl-delay. This is intended behaviour. |
 | Pages look empty / labels `unknown` on JS-heavy sites | Install the `browser` extra (or use the Playwright image) so JS-only pages are rendered. |
-| Sites stuck in a run after a crash | `prospector run --resume` re-queues them; orphaned jobs are replaced automatically. |
-| `failed` sites | `prospector retry-failed --workers 2`; `crawl_log` has each error. |
+| Sites stuck in a run after a crash | `prospector run --resume`. Without it the workers recover them by themselves within about 10 minutes. |
+| `No worker is running` | `docker compose up -d worker`, then `docker compose logs worker`. |
+| `failed` sites | `prospector retry-failed`; `crawl_log` has each error. |
 | Wrong label | `prospector review --domain site.com --set nofollow --note "…"`. Reviews survive re-crawls. |
-| Workers on Windows | Workers run without forking (RQ SimpleWorker); a per-job timer still enforces `queue.job_timeout`. Docker is recommended for long runs. |
+| `Workers do not run on Windows` | Intended: they need Linux. Use `docker compose up -d worker`; every other command works on Windows. |
+| `port is already allocated` | Set another `POSTGRES_PORT` / `REDIS_PORT` in `.env`, and the same port in `DATABASE_URL` / `REDIS_URL`. |
 | Want readable logs | `LOG_FORMAT=console` in `.env`. |
 | `export --sheet` refuses | It never writes the first tab: set `leads_worksheet` to another tab name. |
 
 ## Example output
 
-> To be filled in from the first real run (needs `SERPAPI_KEY`,
-> `USER_AGENT_CONTACT_EMAIL` and running Postgres/Redis):
-> `prospector export --min-confidence 0.6 --out - | head -4`
+Three rows of a real export (22 December 2026), 9 of the 32 columns; the others hold contacts,
+their source pages, evidence texts and dates. Labels are not checked by hand: `needs_review`
+and the confidence say how far to trust them.
+
+| domain | final_label | confidence | needs_review | observed_dofollow | observed_nofollow | pricing | word_count_rule | guidelines_url |
+|---|---|---|---|---|---|---|---|---|
+| websiteep.com | dofollow | 0.7 | False | 10 | 0 | sponsored | 1000-1500 words | https://websiteep.com/write-for-us/ |
+| webcode.tools | nofollow | 0.6 | False | 0 | 9 | not_stated | min 800 words | https://webcode.tools/guest-post-write-for-us-tech-business-ai/ |
+| qalbit.com | dofollow | 0.5 | True | 3 | 0 | not_stated | 1200-2200 words | https://qalbit.com/write-for-us/ |
 
 ## Project layout
 
@@ -310,7 +356,8 @@ src/prospector/
   outputs/            leads, CSV, Google Sheet sync, stats, dashboard
   observability/      JSON logs, metrics, Sentry, webhook alerts
   scheduler.py        daily job
+  smoke.py            smoke-test command and its limits
 migrations/           Alembic versions
 scripts/              backup.sh, backup-cron.sh
-tests/unit/           offline tests;  tests/e2e/  gold-set test
+tests/unit/           unit tests;  tests/e2e/  offline, Docker and gold-set tests
 ```

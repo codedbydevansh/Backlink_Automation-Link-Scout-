@@ -8,8 +8,10 @@ which lets a whole site be written atomically.
 from __future__ import annotations
 
 import calendar
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
@@ -53,6 +55,7 @@ def build_upsert(
         from sqlalchemy.dialects.sqlite import insert
     else:
         raise RuntimeError(f"unsupported database dialect: {dialect_name}")
+    values = clean_values(model, values)
     stmt = insert(model).values(**values)
     source = update_cols if update_cols is not None else values
     cols = [c for c in source if c not in conflict_cols]
@@ -73,6 +76,32 @@ def upsert(
     dialect = session.get_bind().dialect.name
     stmt = build_upsert(dialect, model, values, conflict_cols, update_cols)
     return session.execute(stmt).scalar_one()
+
+
+# PostgreSQL text cannot hold NUL, and a lone surrogate (from a broken "&#xD83D;") is not
+# valid UTF-8. SQLite accepts both, so this is only visible on PostgreSQL.
+_NOT_STORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def clean_text(value: Any) -> Any:
+    """``value`` without characters PostgreSQL refuses; also inside lists and dicts."""
+    if isinstance(value, str) and not isinstance(value, StrEnum):
+        return _NOT_STORABLE.sub("", value)
+    if isinstance(value, list):
+        return [clean_text(v) for v in value]
+    if isinstance(value, dict):
+        return {clean_text(k): clean_text(v) for k, v in value.items()}
+    return value
+
+
+def clean_values(model: type[Base], values: dict[str, Any]) -> dict[str, Any]:
+    """Text made storable, and cut to the column's length (PostgreSQL would refuse it)."""
+    out = {}
+    for name, value in values.items():
+        value = clean_text(value)
+        limit = getattr(model.__table__.columns[name].type, "length", None)
+        out[name] = value[:limit] if limit and isinstance(value, str) else value
+    return out
 
 
 def _validate_columns(model: type[Base], fields: dict[str, Any]) -> None:
@@ -145,6 +174,7 @@ class WebsiteRepo:
             values["http_status"] = http_status
         if crawled_at is not None:
             values["last_crawled"] = crawled_at
+        values = clean_values(Website, values)
         self.s.execute(update(Website).where(Website.id == website_id).values(**values))
 
     def set_info(self, website_id: int, **fields: Any) -> None:
@@ -152,6 +182,7 @@ class WebsiteRepo:
         fields = {k: v for k, v in fields.items() if v is not None}
         _validate_columns(Website, fields)
         if fields:
+            fields = clean_values(Website, fields)
             self.s.execute(update(Website).where(Website.id == website_id).values(**fields))
 
     def list_by_status(
@@ -194,6 +225,13 @@ class GuestPostPageRepo:
             fields["pricing"] = _enum_value(Pricing, fields["pricing"])
         values = {"website_id": website_id, "url": url, **fields, "updated_at": utcnow()}
         return upsert(self.s, GuestPostPage, values, ["website_id", "url"])
+
+    def prune(self, website_id: int, keep_url: str) -> int:
+        """Drop the page's earlier addresses (http:// before https://, a moved page...)."""
+        stmt = delete(GuestPostPage).where(
+            GuestPostPage.website_id == website_id, GuestPostPage.url != keep_url
+        )
+        return self.s.execute(stmt).rowcount or 0
 
     def for_site(self, website_id: int) -> list[GuestPostPage]:
         stmt = select(GuestPostPage).where(GuestPostPage.website_id == website_id)
@@ -338,16 +376,17 @@ class CrawlLogRepo:
         error: str | None = None,
         duration_ms: int | None = None,
     ) -> CrawlLog:
-        row = CrawlLog(
-            website_id=website_id,
-            run_id=run_id,
-            stage=stage,
-            url=url,
-            status=status,
-            http_status=http_status,
-            error=error,
-            duration_ms=duration_ms,
-        )
+        values = {
+            "website_id": website_id,
+            "run_id": run_id,
+            "stage": stage,
+            "url": url,
+            "status": status,
+            "http_status": http_status,
+            "error": error,
+            "duration_ms": duration_ms,
+        }
+        row = CrawlLog(**clean_values(CrawlLog, values))
         self.s.add(row)
         self.s.flush()
         return row
@@ -364,12 +403,15 @@ class SearchQueryRepo:
         page: int,
         results_count: int,
         run_at: datetime | None = None,
+        *,
+        has_more: bool = False,
     ) -> SearchQuery:
         row = SearchQuery(
             query=query,
             provider=provider,
             page=page,
             results_count=results_count,
+            has_more=has_more,
             run_at=run_at or utcnow(),
         )
         self.s.add(row)

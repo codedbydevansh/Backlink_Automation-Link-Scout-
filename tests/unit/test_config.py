@@ -31,7 +31,7 @@ def _example() -> dict:
 def test_example_config_loads() -> None:
     cfg = load_config(EXAMPLE)
     assert "digital marketing" in cfg.niches
-    assert cfg.search.provider == "serpapi"
+    assert cfg.search.provider == "dataforseo"
     assert cfg.crawl.min_delay == 2 and cfg.crawl.max_delay == 5
     assert cfg.crawl.recrawl_after_days == 30
     assert cfg.classifier.dofollow_threshold == 0.8
@@ -168,7 +168,8 @@ def test_settings_validation(overrides: dict, field: str) -> None:
 
 
 def test_context_requires_keys_lazily() -> None:
-    cfg = load_config(EXAMPLE)
+    cfg = load_config(EXAMPLE)  # the example uses DataForSEO; this is the SerpApi path
+    cfg = cfg.model_copy(update={"search": cfg.search.model_copy(update={"provider": "serpapi"})})
     ctx = AppContext(settings=load_settings(database_url="sqlite://"), config=cfg)
     with pytest.raises(ConfigError, match="SERPAPI_KEY"):
         ctx.require_search_key()

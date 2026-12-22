@@ -186,3 +186,32 @@ def test_login_and_newsletter_forms_are_not_contact_forms() -> None:
     )
     found = extract_contacts("site.com", {"contact": ("https://site.com/contact/", page)})
     assert [c for c in found if c.type == ContactType.FORM] == []
+
+
+def test_things_that_only_look_like_emails() -> None:
+    page = """<p>Contact us by email: logo@2x.png icon@3x.examplesite.com example@example.com
+    you@company.com pixel@tracking.mailchimp.com 9f86d081884c7d659a2feaa0c55ad015@examplesite.com
+    abc123def4567890@o12345.ingest.sentry.io u003einfo@examplesite.com
+    editor [at] examplesite [dot] com, sales(at)examplesite(dot)com</p>
+    <a href="mailto:?subject=Look at this">share</a>"""
+    found = extract_contacts("examplesite.com", {"contact": ("https://examplesite.com/c", page)})
+    assert sorted(c.value for c in found) == [
+        "editor@examplesite.com",
+        "info@examplesite.com",
+        "sales@examplesite.com",
+    ]
+
+
+def test_facebook_profile_keeps_its_id() -> None:
+    page = """<a href="https://www.facebook.com/profile.php?id=61550000000001&ref=x">f</a>
+    <a href="https://www.facebook.com/profile.php">useless</a>"""
+    found = extract_contacts("examplesite.com", {"home": ("https://examplesite.com/", page)})
+    assert [c.value for c in found] == ["https://facebook.com/profile.php?id=61550000000001"]
+
+
+def test_personal_accounts_of_the_staff_are_not_collected() -> None:
+    about = """<p>Our team</p><a href="https://twitter.com/jane_writes">Jane</a>
+    <a href="https://www.linkedin.com/in/john-smith">John</a>
+    <a href="https://twitter.com/examplesitedotcom">Follow us</a>"""
+    found = extract_contacts("examplesite.com", {"about": ("https://examplesite.com/about", about)})
+    assert [c.value for c in found] == ["https://twitter.com/examplesitedotcom"]

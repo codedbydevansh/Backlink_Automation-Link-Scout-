@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import fakeredis
+import time
+
 import pytest
 from rq.job import Job, JobStatus
 
 from prospector.config import AppConfig, CrawlConfig, QueueConfig
+from prospector.queue import workers
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.connection import (
     DEFAULT,
@@ -19,6 +21,7 @@ from prospector.queue.dlq import DeadLetterRepo
 from prospector.queue.enqueue import (
     domain_for_job_id,
     enqueue_domain,
+    find_orphans,
     job_id_for,
     queued_job_count,
 )
@@ -61,13 +64,8 @@ def make_config(max_retries: int = 2, intervals: list[int] | None = None) -> App
         niches=["seo"],
         footprints=["write for us"],
         crawl=CrawlConfig(max_retries=max_retries),
-        queue=QueueConfig(retry_intervals=intervals or [0]),
+        queue=QueueConfig(retry_intervals=intervals or [0], lock_ttl=3),
     )
-
-
-@pytest.fixture
-def conn():
-    return fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
 
 
 @pytest.fixture
@@ -220,14 +218,83 @@ def test_permanent_error_skips_retries(factory, conn, wc, handler) -> None:
         assert "domain parked" in DeadLetterRepo(s).list()[0][0].error
 
 
-def test_locked_domain_is_not_processed_twice(factory, conn, wc, handler) -> None:
+def test_domain_held_by_a_live_worker_is_retried_later(factory, conn, handler) -> None:
+    """The old test expected the job to end as "locked": the site was then never crawled."""
+    set_worker_context(WorkerContext(make_config(intervals=[30]), factory, conn, handler))
+    try:
+        plan = start_run(factory, conn, make_config(intervals=[30]), limit=1)
+        held = DomainLock(conn, plan.domains[0], 60)
+        assert held.acquire()
+        work(conn)
+        held.release()
+        assert handler.calls == []  # never two workers on one site
+        assert item_states(factory, plan.run_id) == {plan.domains[0]: "retrying"}
+        assert next_scheduled_in(conn) is not None
+    finally:
+        set_worker_context(None)
+
+
+def test_lock_left_by_a_killed_worker_does_not_lose_the_site(factory, conn, wc, handler) -> None:
     plan = start_run(factory, conn, wc.config, limit=1)
-    held = DomainLock(conn, plan.domains[0], 60)
-    assert held.acquire()
+    # kill -9 leaves the lock behind; nobody renews it, so it runs out
+    conn.set(f"prospector:lock:{plan.domains[0]}", b"dead-worker", ex=1)
     work(conn)
-    assert handler.calls == []
-    assert Job.fetch(job_id_for(plan.domains[0]), connection=conn).return_value() == "locked"
-    held.release()
+    assert handler.calls == [plan.domains[0]]
+    assert run_summary(factory, plan.run_id)["status"] == "finished"
+
+
+def test_live_lock_is_renewed(conn) -> None:
+    lock = DomainLock(conn, "slow-site.com", 1)
+    assert lock.acquire()
+    lock.keep_alive()
+    time.sleep(1.6)  # longer than the ttl
+    assert is_locked(conn, "slow-site.com")
+    lock.release()
+    assert not is_locked(conn, "slow-site.com")
+
+
+def _started(conn, domain: str) -> None:
+    enqueue_domain(conn, domain, "r1", make_config())
+    Job.fetch(job_id_for(domain), connection=conn).set_status(JobStatus.STARTED)
+
+
+def test_orphans_are_told_apart_from_running_jobs(conn) -> None:
+    for domain in DOMAINS:
+        _started(conn, domain)
+    live = DomainLock(conn, "alpha.com", 1.5)
+    assert live.acquire()
+    live.keep_alive()
+    conn.set("prospector:lock:bad.co.in", b"dead-worker", ex=1)  # killed; lock still there
+    try:
+        assert find_orphans(conn, DOMAINS, 3) == {"bad.co.in", "gamma-site.org"}
+    finally:
+        live.release()
+
+
+def test_resume_replaces_only_the_killed_workers_job(factory, conn, wc) -> None:
+    plan = start_run(factory, conn, wc.config)
+    Job.fetch(job_id_for("alpha.com"), connection=conn).set_status(JobStatus.STARTED)
+    resumed = resume_run(factory, conn, wc.config)
+    assert resumed.run_id == plan.run_id
+    assert (resumed.enqueued, resumed.already_queued) == (1, 2)
+    work(conn)
+    assert run_summary(factory, plan.run_id)["states"] == {"done": 3}
+
+
+def test_run_over_chosen_sites_with_a_page_cap(factory, conn, wc) -> None:
+    plan = start_run(factory, conn, wc.config, only=["alpha.com"], max_pages=8, save_pages=True)
+    assert plan.domains == ["alpha.com"]
+    with session_scope(factory) as s:
+        run = RunRepo(s).get(plan.run_id)
+        assert (run.max_pages, run.save_pages) == (8, True)
+
+
+def test_workers_refuse_to_start_on_windows(monkeypatch) -> None:
+    monkeypatch.setattr(workers, "IS_WINDOWS", True)
+    with pytest.raises(workers.WorkersNotSupportedError, match="docker compose up -d worker"):
+        workers.worker_main("redis://localhost:1/0", True)
+    with pytest.raises(workers.WorkersNotSupportedError):
+        workers.run_worker_pool("redis://localhost:1/0", 2)
 
 
 def test_scheduled_retries_are_drained(factory, conn, handler) -> None:
@@ -265,7 +332,7 @@ def test_resume_after_redis_loss(factory, conn, wc, handler) -> None:
     with session_scope(factory) as s:  # one domain finished before the "crash"
         wid = Repos(s).websites.get("alpha.com").id
         RunRepo(s).set_item_state(plan.run_id, wid, "done")
-    conn.flushall()  # Redis lost everything
+    conn.flushdb()  # Redis lost everything
 
     resumed = resume_run(factory, conn, wc.config)
     assert resumed.run_id == plan.run_id and resumed.resumed
@@ -332,6 +399,20 @@ def test_retry_failed_requeues_dead_letters(factory, conn, wc, handler) -> None:
     work(conn)
     assert item_states(factory, plan.run_id)["bad.co.in"] == "done"
     assert run_summary(factory, plan.run_id)["status"] == "finished"
+
+
+def test_success_settles_an_earlier_failure(factory, conn, wc, handler) -> None:
+    """Live run: a site that failed once stayed on the failed list after a good crawl."""
+    handler.script["bad.co.in"] = [PermanentError("down")]
+    start_run(factory, conn, wc.config)
+    work(conn)
+    with session_scope(factory) as s:
+        websites = Repos(s).websites
+        websites.set_status(websites.get("bad.co.in").id, "new")
+    start_run(factory, conn, wc.config, only=["bad.co.in"])
+    work(conn)
+    with session_scope(factory) as s:
+        assert DeadLetterRepo(s).count() == 0
 
 
 def test_retry_failed_with_empty_dlq(factory, conn, wc) -> None:

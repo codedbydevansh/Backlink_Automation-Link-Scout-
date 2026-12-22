@@ -33,6 +33,12 @@ ALLOWED_WRITE_CALLS: dict[str, tuple[str, str]] = {
         "local Ollama summary API (POST /api/generate)",
         'f"{self.base_url}/api/generate"',
     ),
+    # DataForSEO's API only accepts POST. It goes to the search API's fixed address, with the
+    # operator's own login, never to a crawled site; see test_dataforseo_provider.
+    "discovery/providers/dataforseo.py": (
+        "search API (POST /serp/google/organic/live/regular)",
+        'API_BASE = "https://api.dataforseo.com/v3"',
+    ),
     # Run alerts to the operator's own Discord/Slack webhook (ALERT_WEBHOOK_URL). Any
     # other host is refused before the POST; see test_observability.
     "observability/alerts.py": (

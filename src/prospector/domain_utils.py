@@ -38,10 +38,10 @@ def _split(url: str) -> tuple[str, str]:
         raw = "http:" + raw
     elif "://" not in raw:
         raw = "http://" + raw
-    parts = urlsplit(raw)
     try:
+        parts = urlsplit(raw)
         host = parts.hostname  # lowercased, without userinfo/port/brackets
-    except ValueError as exc:  # pragma: no cover - malformed netloc
+    except ValueError as exc:  # e.g. "https://[your-site]/"
         raise InvalidDomainError(f"malformed URL: {url!r}") from exc
     if not host:
         raise InvalidDomainError(f"no host in URL: {url!r}")
@@ -102,7 +102,10 @@ def normalise_url(url: str) -> str:
         raw = "https:" + raw
     elif "://" not in raw:
         raw = "http://" + raw
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+    except ValueError as exc:
+        raise InvalidDomainError(f"malformed URL: {url!r}") from exc
     scheme = parts.scheme.lower()
     if scheme not in _DEFAULT_PORTS:
         raise InvalidDomainError(f"unsupported URL scheme: {url!r}")

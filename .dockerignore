@@ -17,3 +17,6 @@ service_account*.json
 config.yaml
 seeds.csv
 tests/
+
+# saved search responses, page copies, smoke-test files
+data/

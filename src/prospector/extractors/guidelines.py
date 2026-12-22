@@ -118,7 +118,7 @@ _PAID = re.compile(
     r"we charge|charges? (a|an|for|of|per)|"
     r"our pricing|pricing (is|for|details|starts)|price (is|of|per|for|list)|our prices?|"
     r"payment (is|of|via|by|required|must|before)|"
-    r"invoice|paypal|per (post|article|link))\b",
+    r"invoice|paypal)\b",  # "$50 per article" is found by its amount
     re.I,
 )
 # "we don't accept sponsored/paid posts" says nothing about what a guest post costs
@@ -127,6 +127,15 @@ _REFUSES_PAID = re.compile(
     r"\b(accept|publish|allow|consider|offer)\b[^.]{0,20}\b(sponsored|paid|advertori)",
     re.I,
 )
+# The page turns payment down altogether: "We do not sell placements", "No paid placements".
+# Then a line such as "Sponsored, paid or exchanged content" names what is refused.
+_NO_PAID_CONTENT = re.compile(
+    r"\bno (paid|sponsored) (guest )?(placements?|posts?|articles?|links?|content)\b|"
+    r"\b(don't|do not|never|won't|will not)\b[^.]{0,20}\b(sell|accept|take|publish)\b[^.]{0,20}"
+    r"\b(placements?|payments?|(paid|sponsored) (guest )?(posts?|articles?|content|links?))\b",
+    re.I,
+)
+_OFFERS = re.compile(r"\b(accepts?|offers?|charges?|costs?|available|welcome)\b", re.I)
 _WE_PAY_WRITERS = re.compile(
     r"\bwe (pay|compensate|offer) (our )?(writers|authors|contributors|you)\b|"
     r"\b(you will|you'll) (be paid|get paid|receive (a )?payment)",
@@ -167,8 +176,13 @@ def pricing_info(text: str) -> PricingInfo:
     nobody is surprised by a fee; the review queue can correct it.
     """
     found: dict[Pricing, str] = {}
-    for sentence in text_sentences(text):
+    sentences = text_sentences(text)
+    refuses = any(_NO_PAID_CONTENT.search(s) for s in sentences)
+    for sentence in sentences:
         label = _classify_price_sentence(sentence)
+        stated = _MONEY.search(sentence) or _OFFERS.search(sentence)
+        if label in (Pricing.SPONSORED, Pricing.PAID) and refuses and not stated:
+            continue
         if label and label not in found:
             found[label] = truncate(sentence, 300)
     if not found:
@@ -206,6 +220,8 @@ _TOPIC_STOP = re.compile(
     r"any topic|all|topics?|articles?|posts?|guest posts?|content|our (blog|site|readers?))$",
     re.I,
 )
+_NOT_A_TOPIC = re.compile(r"\b(we|us|our|you|your|i|my)\b|['’](ll|re|ve)\b", re.I)
+_TOPIC_LABEL = re.compile(r"\b(topics|accept|looking for|write about|niches|subjects)\b", re.I)
 _TOPIC_STRIP = re.compile(
     r"^(the|a|an|topics? (like|such as|including)|such as|like|including)\s+", re.I
 )
@@ -217,6 +233,8 @@ def _clean_topic(raw: str) -> str | None:
     if not topic or len(topic) > MAX_TOPIC_CHARS or _TOPIC_STOP.match(topic):
         return None
     if len(topic.split()) > 6 or not re.search(r"[A-Za-z]", topic):
+        return None
+    if _NOT_A_TOPIC.search(topic):  # part of a sentence: "your pitch", "we'll provide the terms"
         return None
     return topic
 
@@ -233,7 +251,10 @@ def _topics_from_lists(root: Tag) -> list[str]:
         label_text = label.get_text(" ", strip=True) if label else ""
         if not _TOPIC_HEADING.search(label_text) or _NOT_TOPIC_HEADING.search(label_text):
             continue
-        items = [li.get_text(" ", strip=True) for li in lst.find_all("li", recursive=False)]
+        rows = lst.find_all("li", recursive=False)
+        if all(li.find("a") for li in rows) and not _TOPIC_LABEL.search(label_text):
+            continue  # links to the blog's own categories
+        items = [li.get_text(" ", strip=True) for li in rows]
         if not items or len(items) > 60 or sum(len(i) > 80 for i in items) > len(items) / 2:
             continue  # long items are rules, not topics
         for item in items:
@@ -250,7 +271,8 @@ def _topics_from_sentences(text: str) -> list[str]:
         if _NOT_TOPIC_HEADING.search(sentence):
             continue
         m = _TOPIC_LIST_SENTENCE.search(sentence) or _TOPIC_SENTENCE.search(sentence)
-        if m and re.search(r",|\band\b|&", m.group("list")):
+        # a pronoun means the match ran into the rest of the sentence
+        if m and re.search(r",|\band\b|&", m["list"]) and not _NOT_A_TOPIC.search(m["list"]):
             out.extend(_split_topics(m.group("list")))
     return out
 

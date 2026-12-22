@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from prospector.storage.integrity import duplicate_rows
 from prospector.storage.models import (
     Contact,
     GuestPostPage,
@@ -208,3 +209,26 @@ def test_crawl_log_add(repos: Repos) -> None:
         stage="robots", status="ok", run_id="r1", url="https://e.com/robots.txt", duration_ms=12
     )
     assert row.id and row.created_at.tzinfo is not None
+
+
+def test_text_that_postgres_refuses_is_cleaned(repos: Repos) -> None:
+    """PostgreSQL rejects NUL and lone surrogates; SQLite does not, so run this on both."""
+    wid = repos.websites.upsert("odd.com", niche="n" * 150)
+    repos.websites.set_info(wid, site_name="A\x00cme \ud83d")
+    repos.websites.set_status(wid, "failed", skip_reason="bad\x00byte")
+    links = [{"url": "https://a.com/", "anchor": "x\x00y\udfff", "rel": [], "zone": "body"}]
+    repos.sample_articles.upsert(wid, "https://odd.com/a", title="t\x00", links=links)
+    repos.crawl_log.add(stage="article", status="ok", website_id=wid, error="e\x00")
+    site = repos.websites.get("odd.com")
+    assert (site.site_name, site.skip_reason, len(site.niche)) == ("Acme ", "badbyte", 100)
+    assert repos.sample_articles.for_site(wid)[0].links[0]["anchor"] == "xy"
+
+
+def test_duplicate_rows_sees_what_constraints_miss(repos: Repos) -> None:
+    wid = repos.websites.upsert("dup.com")
+    repos.sample_articles.upsert(wid, "https://dup.com/a")
+    assert not any(duplicate_rows(repos.session).values())
+    repos.sample_articles.upsert(wid, "https://dup.com/A/")
+    assert duplicate_rows(repos.session)["sample_articles"] == 1
+    repos.sample_articles.upsert(wid, "http://www.dup.com/a")  # same page, other address
+    assert duplicate_rows(repos.session)["sample_articles"] == 2
