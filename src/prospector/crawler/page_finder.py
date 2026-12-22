@@ -57,11 +57,16 @@ GUIDELINE_FALLBACK_PATHS = ("/write-for-us/", "/guest-post-guidelines/", "/contr
 _NOT_ARTICLE = re.compile(
     r"^/$|/wp-|/(category|categories|tag|tags|author|authors|page|search|feed|cart|checkout"
     r"|account|login|register|privacy(-policy)?|terms(-of-(use|service))?|terms-and-conditions"
-    r"|contact(-us)?|about(-us)?|write-for-us|guest-post-guidelines|advertise|shop|product)"
+    r"|contact(-us)?|about(-us)?|write-for-us|guest-post-guidelines|advertise|shop|products?"
+    # what a company sells or runs, not what it writes
+    r"|features?|services?|solutions?|platform|pricing|plans|widgets?|templates?|industr(y|ies)"
+    r"|integrations?|courses?|events?|webinars?|careers?|jobs?|portfolio|case-stud(y|ies)"
+    r"|partners?|docs|documentation|support|help|web-stories)"
     r"(/|$)",
     re.I,
 )
 _LISTING_PATH = re.compile(r"/(category|categories|tag|tags|topics?|author|authors)/", re.I)
+_BLOG_PATH = re.compile(r"/(blog|news|articles?|insights|posts?|magazine|stories)/", re.I)
 _DATE_PATH = re.compile(r"/20\d\d/(0?[1-9]|1[0-2])/")
 
 
@@ -135,6 +140,16 @@ def looks_like_article(url: str, domain: str) -> bool:
         return False
     slug = path.rstrip("/").rsplit("/", 1)[-1]
     return bool(_DATE_PATH.search(path)) or (slug.count("-") >= 2 and len(slug) >= 12)
+
+
+def blog_first(urls: list[str]) -> list[str]:
+    """Same order, but addresses that are clearly blog posts come first."""
+
+    def is_blog(url: str) -> bool:
+        path = urlsplit(url).path
+        return bool(_BLOG_PATH.search(path) or _DATE_PATH.search(path))
+
+    return sorted(urls, key=lambda u: not is_blog(u))
 
 
 def article_links_from_listing(html: str, base_url: str, domain: str) -> list[str]:
@@ -226,8 +241,12 @@ def parse_sitemap(xml: str | bytes) -> Sitemap:
         locs = [
             s.find("loc").get_text(strip=True) for s in soup.find_all("sitemap") if s.find("loc")
         ]
+
         # post sitemaps first: that is where articles live
-        result.children = sorted(locs, key=lambda u: (0 if "post" in u.lower() else 1, u))
+        def is_posts(url: str) -> bool:
+            return "post" in url.lower() or "blog" in url.lower()
+
+        result.children = sorted(locs, key=lambda u: (not is_posts(u), u))
         return result
     for node in soup.find_all("url"):
         loc = node.find("loc")

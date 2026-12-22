@@ -67,7 +67,7 @@ def test_rich_pages() -> None:
         ("https://docs.google.com/forms/d/e/1FAIpQ/viewform", f"{LL}/contribute/"),
     ]
     assert [v for v, _ in _values(contacts, ContactType.SOCIAL)] == [
-        "https://x.com/LedgerLabs",
+        "https://x.com/ledgerlabs",
         "https://youtube.com/@ledgerlabs",
         "https://instagram.com/ledgerlabs",
         "https://linkedin.com/company/ledger-labs",
@@ -129,12 +129,12 @@ def test_decode_cfemail() -> None:
     ("url", "expected"),
     [
         ("https://twitter.com/growthnotes", "https://twitter.com/growthnotes"),
-        ("https://www.x.com/Brand/status/123", "https://x.com/Brand"),
+        ("https://www.x.com/Brand/status/123", "https://x.com/brand"),
         ("https://m.facebook.com/brandpage/?ref=bookmarks", "https://facebook.com/brandpage"),
         ("https://www.linkedin.com/company/acme/about/", "https://linkedin.com/company/acme"),
         ("https://linkedin.com/in/jane-doe", "https://linkedin.com/in/jane-doe"),
         ("https://www.youtube.com/channel/UC123/videos", "https://youtube.com/channel/UC123"),
-        ("https://www.reddit.com/r/SEO/", "https://reddit.com/r/SEO"),
+        ("https://www.reddit.com/r/SEO/", "https://reddit.com/r/seo"),
         ("https://www.facebook.com/sharer/sharer.php?u=x", None),
         ("https://twitter.com/intent/tweet?text=x", None),
         ("https://www.linkedin.com/shareArticle?url=x", None),
@@ -215,3 +215,13 @@ def test_personal_accounts_of_the_staff_are_not_collected() -> None:
     <a href="https://twitter.com/examplesitedotcom">Follow us</a>"""
     found = extract_contacts("examplesite.com", {"about": ("https://examplesite.com/about", about)})
     assert [c.value for c in found] == ["https://twitter.com/examplesitedotcom"]
+
+
+def test_one_profile_written_two_ways_is_one_contact() -> None:
+    page = """<a href="https://instagram.com/SDIdivers">a</a><a href="https://instagram.com/sdidivers">b</a>
+    <a href="https://www.youtube.com/channel/UCaBcD">c</a>"""
+    found = extract_contacts("examplesite.com", {"home": ("https://examplesite.com/", page)})
+    assert [c.value for c in found] == [
+        "https://instagram.com/sdidivers",
+        "https://youtube.com/channel/UCaBcD",
+    ]

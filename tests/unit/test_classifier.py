@@ -283,3 +283,15 @@ def test_classify_site_uses_guidelines_text_and_articles() -> None:
 )
 def test_stated_policy_wording(text, policy) -> None:
     assert stated_policy(text).policy == policy
+
+
+@pytest.mark.parametrize(
+    ("text", "policy"),
+    [
+        ("Anyone charging you £50 for a “dofollow” is selling links.", NM),
+        ("Most sites only give nofollow links.", NM),
+        ("Unlike other blogs, we give one dofollow link.", D),
+    ],
+)
+def test_statements_about_others_are_not_the_sites_policy(text, policy) -> None:
+    assert stated_policy(text).policy == policy

@@ -51,6 +51,7 @@ from prospector.crawler.page_finder import (
     GUIDELINE_FALLBACK_PATHS,
     SiteLinks,
     article_links_from_listing,
+    blog_first,
     default_feed_url,
     default_sitemap_url,
     find_site_links,
@@ -249,7 +250,7 @@ class SiteCrawler:
             await self._from_sitemaps(sitemap_urls, add)
 
         if len(candidates) < want:
-            add(links.articles, "homepage")
+            add(blog_first(links.articles), "homepage")
 
         res.article_source = source
         for url in candidates[: want * 2]:
@@ -269,10 +270,10 @@ class SiteCrawler:
                 for child in sitemap.children[:2]:
                     sub = await self._try(child, "sitemap", html_only=False)
                     if sub is not None and sub.is_xml:
-                        add([u for u, _ in parse_sitemap(sub.content).urls], "sitemap")
+                        add(blog_first([u for u, _ in parse_sitemap(sub.content).urls]), "sitemap")
                         break
             else:
-                add([u for u, _ in sitemap.urls], "sitemap")
+                add(blog_first([u for u, _ in sitemap.urls]), "sitemap")
 
     # -------------------------------------------------------------- helper
 

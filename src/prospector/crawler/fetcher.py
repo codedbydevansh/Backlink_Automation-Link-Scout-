@@ -249,6 +249,8 @@ class Fetcher:
     async def fetch(self, url: str, stage: str, *, render_js: bool = True) -> FetchedPage:
         """GET ``url`` politely. Raises RobotsDisallowedError, RobotsUnavailableError,
         PageBudgetExceededError or FetchError. HTTP error statuses are returned, not raised."""
+        if not url.startswith(("http://", "https://")):  # e.g. an empty <loc> in a sitemap
+            raise FetchError(url, "not a web address", temporary=False)
         current = url
         page: FetchedPage | None = None
         for _hop in range(MAX_REDIRECTS + 1):
