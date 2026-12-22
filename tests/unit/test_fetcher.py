@@ -224,3 +224,10 @@ async def test_charset_decoding(make_fetcher, clock) -> None:
     )
     page = await make_fetcher().fetch(f"{BASE}/fr/", "page")
     assert "Café crème" in page.text
+
+
+@respx.mock
+async def test_empty_address_is_not_logged_as_a_request(make_fetcher, sink) -> None:
+    with pytest.raises(FetchError, match="not a web address"):
+        await make_fetcher().fetch("", "sitemap")
+    assert sink.rows == [] and not respx.calls

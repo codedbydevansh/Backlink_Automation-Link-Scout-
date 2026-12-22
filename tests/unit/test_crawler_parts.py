@@ -11,6 +11,7 @@ from prospector.crawler.fetcher import build_user_agent
 from prospector.crawler.js_fallback import looks_js_rendered
 from prospector.crawler.page_finder import (
     article_links_from_listing,
+    blog_first,
     find_site_links,
     looks_like_article,
     parse_feed,
@@ -289,3 +290,22 @@ async def test_longest_crawl_delay_of_a_site_wins() -> None:
     limiter.set_crawl_delay("a.com", None)
     await limiter.wait("a.com")
     assert await limiter.wait("a.com") == 10
+
+
+def test_product_pages_are_not_articles() -> None:
+    """Seen in the first full run: these were sampled instead of blog posts."""
+    for path in (
+        "/features/email-marketing/rss-to-email",
+        "/services/android-app-development/",
+        "/templates/education-progress-board/",
+        "/widget/window-popup-widgets/",
+        "/web-stories/prebid-self-serve-guide/",
+    ):
+        assert not looks_like_article(f"{BASE}{path}", DOMAIN), path
+    for path in ("/blog/how-to-pick-features/", "/customer-service-tips-for-shops/"):
+        assert looks_like_article(f"{BASE}{path}", DOMAIN), path
+
+
+def test_blog_posts_are_sampled_first() -> None:
+    urls = ["/our-long-company-page/", "/2026/05/a-dated-post/", "/blog/a-real-post/"]
+    assert blog_first(urls) == [urls[1], urls[2], urls[0]]

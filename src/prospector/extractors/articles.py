@@ -18,7 +18,13 @@ from bs4 import BeautifulSoup, Tag
 
 from prospector.crawler.html import safe_urljoin, soup_of
 from prospector.domain_utils import try_normalise_domain
-from prospector.extractors.text import json_ld, largest_match, ld_types, meta_content
+from prospector.extractors.text import (
+    is_chrome,
+    json_ld,
+    largest_match,
+    ld_types,
+    meta_content,
+)
 
 NOFOLLOW_RELS = {"nofollow", "sponsored", "ugc"}
 BODY_ZONES = {"body", "bio"}  # where a guest author's links live
@@ -70,6 +76,7 @@ _SOCIAL_HOSTS = re.compile(
     r"reddit\.com|whatsapp\.com|t\.me|telegram\.me|tiktok\.com|threads\.net)$",
     re.I,
 )
+_ROOT_TAGS = ("body", "html", "[document]")
 _DATE_IN_URL = re.compile(r"/(20\d\d|19\d\d)/(0?[1-9]|1[0-2])(?:/(0?[1-9]|[12]\d|3[01]))?/")
 _TITLE_SEP = re.compile(r"\s+[|–—·•»]\s+|\s+-\s+")
 
@@ -224,6 +231,27 @@ def _find_body(soup: BeautifulSoup) -> Tag | None:
         found = largest_match(soup, selector)
         if found is not None and len(found.get_text(" ", strip=True)) >= 40:
             return found
+    return _densest_text_block(soup)
+
+
+MIN_BLOCK_CHARS = 400
+
+
+def _densest_text_block(soup: BeautifulSoup) -> Tag | None:
+    """For pages without <article>, <main> or a known class: the element whose own
+    paragraphs hold the most text, outside menus, sidebars and comments."""
+    totals: dict[int, tuple[int, Tag]] = {}
+    for p in soup.find_all("p"):
+        parent = p.parent
+        if parent is None or parent.name in ("body", "blockquote", "li", "td"):
+            continue
+        size = totals.get(id(parent), (0, parent))[0] + len(p.get_text(" ", strip=True))
+        totals[id(parent)] = (size, parent)
+    for size, block in sorted(totals.values(), key=lambda t: -t[0]):
+        if size < MIN_BLOCK_CHARS:
+            return None
+        if not any(is_chrome(t) for t in (block, *block.parents) if t.name not in _ROOT_TAGS):
+            return block
     return None
 
 

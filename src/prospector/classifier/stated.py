@@ -52,6 +52,13 @@ _LIMIT = re.compile(
     r"\b(more than|over|exceed(ing)?)\s+(a\s+|an\s+)?(one|two|three|four|five|single|\d+)\b",
     re.I,
 )
+# "Anyone charging you for a dofollow link...", "Many sites offer dofollow links": about
+# others, unless the sentence also speaks for the site itself
+_OTHERS = re.compile(
+    r"\b(anyone|someone|(many|most|other|some) (web)?(sites|blogs|publishers|agencies|people))\b",
+    re.I,
+)
+_OWN = re.compile(r"\b(we|our|us)\b", re.I)
 _ANSWER = re.compile(r"^\W*(yes|no|nope|sorry|unfortunately)\b", re.I)
 _WINDOW_WORDS = 6
 
@@ -86,6 +93,8 @@ def _statements(text: str) -> list[tuple[str, bool]]:
     parts = text_sentences(text)
     out: list[tuple[str, bool]] = []
     for i, sentence in enumerate(parts):
+        if _OTHERS.search(sentence) and not _OWN.search(sentence):
+            continue
         if not sentence.rstrip("\"')").endswith("?"):
             out.append((sentence, False))
             continue

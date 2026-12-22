@@ -146,3 +146,14 @@ def test_related_card_before_the_article_is_not_the_article() -> None:
     art = extract_article("https://a.com/real-post", page, "a.com")
     assert art.title == "Real post"
     assert [lk.url for lk in art.links if lk.zone == "body"] == ["https://source.org/"]
+
+
+def test_article_without_any_known_container() -> None:
+    """Old themes use plain <div>s: the links were found but never counted."""
+    text = "A paragraph about posters and their designers. " * 6
+    page = f"""<body><div class="menu"><p>{text * 3}<a href="https://menu-link.com/">m</a></p></div>
+    <div class="wrap"><div class="c1"><p>{text}<a href="https://artist-one.com/">one</a></p>
+    <p>{text}<a href="https://artist-two.com/" rel="nofollow">two</a></p></div>
+    <div class="c2"><p>Short</p><a href="https://theme-shop.com/">t</a></div></div></body>"""
+    art = extract_article("https://a.com/alien-poster-designs", page, "a.com")
+    assert art.domain_counts(BODY_ZONES) == (2, 1, 1)
