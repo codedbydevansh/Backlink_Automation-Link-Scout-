@@ -416,3 +416,12 @@ async def test_site_without_https_is_crawled_over_http(clock) -> None:
     mount(respx.mock, clock=clock, base=f"http://{DOMAIN}")
     res = await crawl(clock, max_pages_per_site=2)
     assert res.status == SiteStatus.CRAWLED and res.base_url == f"http://{DOMAIN}"
+
+
+@respx.mock
+async def test_one_network_hiccup_on_robots_does_not_cost_the_site(clock) -> None:
+    """Live run: robots.txt failed once, so sites were lost or fell back to http://."""
+    robots = [httpx.ConnectError("hiccup"), text("busy", 503), text(read("robots.txt"))]
+    mount(respx.mock, {"/robots.txt": robots}, clock=clock)
+    res = await crawl(clock, max_pages_per_site=2, max_retries=2)
+    assert res.status == SiteStatus.CRAWLED and res.base_url == BASE

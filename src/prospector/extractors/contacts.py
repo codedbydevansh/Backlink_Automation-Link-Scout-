@@ -233,6 +233,9 @@ def _social(url: str) -> str | None:
         return None
     if platform == "reddit" and not re.match(r"^/(r|user|u)/[^/]+", path):
         return None
+    if platform == "facebook" and path.lower() == "/profile.php":
+        profile = re.search(r"(?:^|&)id=(\d+)", parts.query)
+        return f"https://{host}/profile.php?id={profile[1]}" if profile else None
     segments = [s for s in path.split("/") if s]
     two_part = platform in {"linkedin", "reddit"} or (
         platform == "youtube" and not segments[0].startswith("@")

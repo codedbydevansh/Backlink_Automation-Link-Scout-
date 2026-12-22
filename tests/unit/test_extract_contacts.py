@@ -200,3 +200,10 @@ def test_things_that_only_look_like_emails() -> None:
         "info@examplesite.com",
         "sales@examplesite.com",
     ]
+
+
+def test_facebook_profile_keeps_its_id() -> None:
+    page = """<a href="https://www.facebook.com/profile.php?id=61550000000001&ref=x">f</a>
+    <a href="https://www.facebook.com/profile.php">useless</a>"""
+    found = extract_contacts("examplesite.com", {"home": ("https://examplesite.com/", page)})
+    assert [c.value for c in found] == ["https://facebook.com/profile.php?id=61550000000001"]

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from typer.testing import CliRunner
 
 from prospector.cli import app
+from prospector.crawler import fetcher
 from prospector.discovery.providers import serpapi
 from prospector.queue import connection, jobs
 from prospector.queue.workers import make_worker
@@ -62,6 +63,7 @@ def world(tmp_path: Path, monkeypatch, database_url, conn):
     }.items():
         monkeypatch.setenv(name, value)
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(CONFIG), encoding="utf-8")
+    monkeypatch.setattr(fetcher, "BACKOFF_BASE", 0.1)  # only the waiting is shortened
     jobs.set_worker_context(None)
     engine = make_engine(database_url)
     yield server, make_session_factory(engine), conn

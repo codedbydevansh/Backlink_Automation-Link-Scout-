@@ -9,6 +9,7 @@ from prospector.extractors.guidelines import (
     pricing_info,
     word_count_rule,
 )
+from prospector.extractors.text import clean_text
 from prospector.storage.models import Pricing
 
 SITE = Path(__file__).resolve().parents[1] / "fixtures" / "site"
@@ -143,3 +144,48 @@ def test_topics(html, topics) -> None:
 
     page = f"<html><body><main>{html}</main></body></html>"
     assert accepted_topics(page, clean_text(page)) == topics
+
+
+# ------------------------------------------- seen on real pages in the first live run
+
+
+CARDS = """<html><body><nav>Home Courses</nav>
+<h1>Write for us</h1><p>Join our contributors and share your knowledge with thousands of
+learners. Your guest post is reviewed within a week, and articles need at least 900 words.
+All links in guest posts are nofollow.</p>
+<div class="grid"><article class="card"><h3>Web Development</h3><p>HTML, CSS, JavaScript, React,
+Vue</p></article><article class="card"><h3>Careers</h3><p>Interview tips</p></article></div>
+</body></html>"""
+
+
+def test_a_small_article_card_is_not_the_main_content() -> None:
+    g = extract_guidelines("https://x.com/write-for-us", CARDS)
+    assert g is not None, "the page was taken for a 65-character card and ignored"
+    assert g.word_count_rule == "min 900 words" and "nofollow" in g.text
+
+
+REFUSED = """What we turn down
+Sponsored, paid or exchanged content
+We do not sell placements, accept payment for articles, swap links or publish partner content."""
+
+
+@pytest.mark.parametrize(
+    ("text", "pricing"),
+    [
+        (REFUSED, Pricing.NOT_STATED),
+        ("Guest posts. No paid placements.\nSponsored content", Pricing.NOT_STATED),
+        ("We do not accept sponsored posts. A paid article costs $90.", Pricing.PAID),
+        ("The blog accepts paid guest posts and sponsored articles.", Pricing.SPONSORED),
+    ],
+)
+def test_refused_paid_content_is_not_an_offer(text, pricing) -> None:
+    assert pricing_info(text).pricing == pricing
+
+
+def test_sentence_fragments_and_category_links_are_not_topics() -> None:
+    page = """<main><p>If you are interested in a paid article, mention that clearly in your
+    pitch, and we'll provide the available pricing and terms.</p>
+    <p>Every category maps to our categories.</p>
+    <ul><li><a href="/blog/crm/">Articles in CRM</a></li><li><a href="/blog/erp/">ERP</a></li></ul>
+    <h3>Topics we accept</h3><ul><li><a href="/seo/">SEO</a></li><li>Web design</li></ul></main>"""
+    assert accepted_topics(page, clean_text(page)) == ["SEO", "Web design"]

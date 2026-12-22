@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup, Tag
 
 from prospector.crawler.html import safe_urljoin, soup_of
 from prospector.domain_utils import try_normalise_domain
-from prospector.extractors.text import json_ld, ld_types, meta_content
+from prospector.extractors.text import json_ld, largest_match, ld_types, meta_content
 
 NOFOLLOW_RELS = {"nofollow", "sponsored", "ugc"}
 BODY_ZONES = {"body", "bio"}  # where a guest author's links live
@@ -221,7 +221,7 @@ def link_zone(a: Tag, body: Tag | None) -> str:
 
 def _find_body(soup: BeautifulSoup) -> Tag | None:
     for selector in _ARTICLE_SELECTORS:
-        found = soup.select_one(selector)
+        found = largest_match(soup, selector)
         if found is not None and len(found.get_text(" ", strip=True)) >= 40:
             return found
     return None

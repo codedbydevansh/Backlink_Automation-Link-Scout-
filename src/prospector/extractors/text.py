@@ -48,14 +48,31 @@ def is_chrome(tag: Tag) -> bool:
     return bool(_CHROME_HINT.search(_attr_text(tag)))
 
 
+def _text_length(tag: Tag) -> int:
+    return sum(len(s.strip()) for s in tag.find_all(string=True)
+               if s.parent is not None and s.parent.name not in NON_CONTENT_TAGS)  # fmt: skip
+
+
+def largest_match(root: Tag, selector: str) -> Tag | None:
+    """The match with the most text: a page may use <article> for small cards too."""
+    return max(root.select(selector), key=_text_length, default=None)
+
+
+MIN_CONTENT_SHARE = 0.3  # of the page's text; less is a card or a teaser, not the content
+
+
 def main_content(html: str | BeautifulSoup) -> Tag:
     """The element holding the page's main content (falls back to <body>)."""
     soup = soup_of(html) if isinstance(html, str) else html
+    body = soup.body or soup
+    enough = max(40, MIN_CONTENT_SHARE * _text_length(body))
     for selector in _MAIN_SELECTORS:
-        found = soup.select_one(selector)
-        if found is not None and len(found.get_text(" ", strip=True)) >= 40:
+        found = largest_match(soup, selector)
+        # <main> is the content by definition, however long the menus around it are
+        needed = 40 if selector in ("main", "[role=main]") else enough
+        if found is not None and _text_length(found) >= needed:
             return found
-    return soup.body or soup
+    return body
 
 
 def clean_text(html: str | BeautifulSoup) -> str:

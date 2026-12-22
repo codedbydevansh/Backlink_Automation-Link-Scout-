@@ -40,6 +40,8 @@ ROBOTS_TOKEN = "ProspectorBot"
 BOT_VERSION = "1.0"
 MAX_BYTES = 3 * 1024 * 1024
 MAX_REDIRECTS = 5
+ROBOTS_RETRIES = 2
+BACKOFF_BASE = 2.0  # seconds: retries wait 2, 4, 8...
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 
 
@@ -160,7 +162,7 @@ class Fetcher:
         on_page: Callable[[str, FetchedPage], None] | None = None,
         log: FetchLog = _no_log,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        backoff_base: float = 2.0,
+        backoff_base: float | None = None,
         max_backoff: float = 120.0,
     ) -> None:
         self.client = client
@@ -175,7 +177,7 @@ class Fetcher:
         self.on_page = on_page
         self.log = log
         self._sleep = sleep
-        self.backoff_base = backoff_base
+        self.backoff_base = BACKOFF_BASE if backoff_base is None else backoff_base
         self.max_backoff = max_backoff
         self.pages_fetched = 0
         self.robots = RobotsCache(self._fetch_robots)
@@ -183,6 +185,20 @@ class Fetcher:
     # ------------------------------------------------------------- robots
 
     async def _fetch_robots(self, url: str) -> tuple[int, str]:
+        """robots.txt with the same retries as a page. Without them one short network
+        failure would cost the whole site, or its https:// version."""
+        for attempt in range(1, min(self.max_retries, ROBOTS_RETRIES) + 1):
+            try:
+                status, body = await self._fetch_robots_once(url)
+            except httpx.HTTPError:
+                pass
+            else:
+                if status != 429 and status < 500:
+                    return status, body
+            await self._sleep(min(self.backoff_base**attempt, self.max_backoff))
+        return await self._fetch_robots_once(url)
+
+    async def _fetch_robots_once(self, url: str) -> tuple[int, str]:
         started = time.monotonic()
         await self.limiter.wait(self._key(url))
         try:
@@ -191,7 +207,8 @@ class Fetcher:
             ) as resp:
                 body = await self._read(resp, ROBOTS_MAX_BYTES)
         except (httpx.HTTPError, PrivateAddressError) as exc:
-            self.log("robots", url, "error", None, type(exc).__name__, self._ms(started))
+            reason = f"{type(exc).__name__}: {exc}"[:300]
+            self.log("robots", url, "error", None, reason, self._ms(started))
             raise
         status = "ok" if resp.status_code < 400 else "http_error"
         self.log("robots", url, status, resp.status_code, None, self._ms(started))
