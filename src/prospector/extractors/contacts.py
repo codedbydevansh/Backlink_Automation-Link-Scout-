@@ -241,7 +241,9 @@ def _social(url: str) -> str | None:
         platform == "youtube" and not segments[0].startswith("@")
     )
     keep = 2 if two_part else 1
-    return f"https://{host}/" + "/".join(segments[:keep])
+    profile = "/".join(segments[:keep])
+    # account names ignore case, except YouTube channel ids (/channel/UC...)
+    return f"https://{host}/" + (profile if platform == "youtube" else profile.lower())
 
 
 def _is_brand_profile(profile: str, domain: str) -> bool:
