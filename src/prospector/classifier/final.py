@@ -53,12 +53,14 @@ class Classification:
     confidence: float
     needs_review: bool
     reason: str
+    stated_source_url: str | None = None  # page the stated evidence was read on
 
     def as_policy_fields(self) -> dict:
         """Columns of ``link_policies``."""
         return {
             "stated_policy": self.stated.policy,
             "stated_evidence": self.stated.evidence,
+            "stated_source_url": self.stated_source_url if self.stated.evidence else None,
             "observed_dofollow": self.observed.dofollow,
             "observed_nofollow": self.observed.nofollow,
             "observed_ratio": self.observed.ratio,

@@ -98,6 +98,8 @@ def test_offline_end_to_end(world, tmp_path: Path) -> None:
             policy = repos.link_policies.get(site.id)
             got = (policy.final_label, policy.confidence, policy.needs_review)
             assert got == (want.label, want.confidence, want.review), domain
+            has_source = policy.stated_source_url == f"http://{domain}/write-for-us/"
+            assert has_source == bool(policy.stated_evidence), domain
             emails = {c.value for c in repos.contacts.for_site(site.id) if c.type == "email"}
             assert emails == {f"hello@{domain}", f"editor@{domain}"}
             assert all(c.source_url.startswith("http") for c in repos.contacts.for_site(site.id))

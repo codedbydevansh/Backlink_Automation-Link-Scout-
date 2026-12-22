@@ -187,6 +187,7 @@ class LinkPolicy(Base):
         String(20), nullable=False, default=StatedPolicy.NOT_MENTIONED.value
     )
     stated_evidence: Mapped[str | None] = mapped_column(Text)
+    stated_source_url: Mapped[str | None] = mapped_column(Text)  # page with that sentence
     observed_dofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     observed_nofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     observed_ratio: Mapped[float | None] = mapped_column(Float)

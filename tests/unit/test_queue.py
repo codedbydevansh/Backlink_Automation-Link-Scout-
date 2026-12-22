@@ -332,7 +332,7 @@ def test_resume_after_redis_loss(factory, conn, wc, handler) -> None:
     with session_scope(factory) as s:  # one domain finished before the "crash"
         wid = Repos(s).websites.get("alpha.com").id
         RunRepo(s).set_item_state(plan.run_id, wid, "done")
-    conn.flushall()  # Redis lost everything
+    conn.flushdb()  # Redis lost everything
 
     resumed = resume_run(factory, conn, wc.config)
     assert resumed.run_id == plan.run_id and resumed.resumed

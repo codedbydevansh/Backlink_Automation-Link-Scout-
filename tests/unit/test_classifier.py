@@ -237,6 +237,7 @@ def test_policy_fields() -> None:
     assert c.as_policy_fields() == {
         "stated_policy": D,
         "stated_evidence": "One dofollow link.",
+        "stated_source_url": None,
         "observed_dofollow": 3,
         "observed_nofollow": 1,
         "observed_ratio": 0.75,
