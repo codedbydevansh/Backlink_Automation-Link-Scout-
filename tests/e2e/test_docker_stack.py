@@ -79,7 +79,7 @@ def test_killed_worker_resume_and_delays(stack) -> None:
 
     output = cli("run", "--resume", "--workers", "0", "--wait")
     assert "Resuming run" in output
-    assert sql("SELECT status FROM crawl_runs") == "finished"
+    assert sql("SELECT status FROM crawl_runs") == "completed"
     assert sql(state) == "done"
     assert int(sql("SELECT max(attempts) FROM run_items i JOIN websites w ON w.id = i.website_id "
                    f"WHERE w.domain = '{domain}'")) >= 2  # fmt: skip

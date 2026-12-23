@@ -176,6 +176,23 @@ def test_run_forever_waits_for_run_at() -> None:
     assert ran == [datetime(2026, 1, 1, 2, 0, tzinfo=UTC), datetime(2026, 1, 2, 2, 0, tzinfo=UTC)]
 
 
+def test_schedule_is_off_by_default_and_follows_settings() -> None:
+    assert ScheduleConfig().enabled is False
+    clock = [datetime(2026, 1, 1, 1, 0, tzinfo=UTC)]
+    ran: list[datetime] = []
+
+    def run_at() -> str | None:
+        """Switched on at 05:00 for 06:00."""
+        return "06:00" if clock[0].hour >= 5 else None
+
+    def sleep(seconds: float) -> None:
+        clock[0] += timedelta(seconds=seconds)
+
+    sched.run_forever(lambda: ran.append(clock[0]), run_at, now=lambda: clock[0], sleep=sleep,
+                      max_cycles=1)  # fmt: skip
+    assert ran == [datetime(2026, 1, 1, 6, 0, tzinfo=UTC)]
+
+
 @pytest.fixture
 def fake_redis(monkeypatch):
     conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
@@ -184,7 +201,7 @@ def fake_redis(monkeypatch):
     return conn
 
 
-def test_daily_steps_purge_discover_crawl(cli_env, fake_redis) -> None:
+def test_daily_steps_purge_and_run(cli_env, fake_redis) -> None:
     with session_scope(make_session_factory(make_engine(cli_env))) as s:
         repos = Repos(s)
         for d in ("a.com", "b.com"):
@@ -194,31 +211,31 @@ def test_daily_steps_purge_discover_crawl(cli_env, fake_redis) -> None:
         repos.contacts.upsert(wid, "email", "x@a.com", "https://a.com/", found_at=old)
 
     steps = sched.daily_steps(AppContext())
-    assert [name for name, _ in steps] == ["purge-contacts", "discover", "crawl"]
+    assert [name for name, _ in steps] == ["purge-contacts", "run"]
     report = sched.run_steps(steps)
     assert report.ok, report.message()
     detail = {s.name: s.detail for s in report.steps}
     assert detail["purge-contacts"] == "deleted 1 contact(s) older than 12 months"
-    assert detail["discover"].startswith("skipped (")  # no SERPAPI_KEY: no paid searches
-    assert detail["crawl"].startswith("started run ") and "2 site(s) queued" in detail["crawl"]
+    assert detail["run"].startswith("started run ")
+    assert "no search (SERPAPI_KEY is not set" in detail["run"]  # so nothing is paid for
+    assert fake_redis.llen("rq:queue:prospector-default") == 2
 
-    # next day, the first run is still being processed by workers -> resume, not a new run
+    # next day, the first run is still open -> no second run
     report2 = sched.run_steps(sched.daily_steps(AppContext()))
-    crawl2 = report2.steps[-1].detail
-    assert "still being processed" in crawl2 or crawl2.startswith("resumed run")
+    assert report2.ok and "still open; nothing started" in report2.steps[-1].detail
 
 
 def test_daily_steps_respect_config(cli_env, fake_redis, tmp_path) -> None:
     cfg = {"niches": ["seo"], "footprints": ["x"],
            "schedule": {"discover": False, "purge_contacts_months": None}}  # fmt: skip
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    assert [n for n, _ in sched.daily_steps(AppContext())] == ["crawl"]
+    assert [n for n, _ in sched.daily_steps(AppContext())] == ["run"]
 
 
 def test_cli_scheduler_once(cli_env, fake_redis) -> None:
     result = _invoke("scheduler", "--once")
     assert result.exit_code == 0, result.output
-    assert "Prospector daily job" in result.output and "- crawl: ok" in result.output
+    assert "Prospector daily job" in result.output and "- run: ok" in result.output
 
 
 def test_cli_scheduler_once_reports_failure(cli_env, monkeypatch) -> None:
@@ -228,7 +245,7 @@ def test_cli_scheduler_once_reports_failure(cli_env, monkeypatch) -> None:
     monkeypatch.setattr("prospector.queue.connection.get_redis", no_redis)
     result = _invoke("scheduler", "--once")
     assert result.exit_code == 1
-    assert "- crawl: FAILED - ConnectionError: redis down" in result.output
+    assert "- run: FAILED - ConnectionError: redis down" in result.output
 
 
 # ---------------------------------------------------------------- backup.sh

@@ -12,10 +12,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from prospector.config import AppConfig
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.connection import DEFAULT_PRIORITY
+from prospector.queue.control import ActiveRunError, create_run
 from prospector.queue.dlq import DeadLetterRepo
 from prospector.queue.enqueue import clear_queues, enqueue_domain, find_orphans
 from prospector.storage.db import session_scope
-from prospector.storage.models import SiteStatus
+from prospector.storage.models import RunStatus, SiteStatus
 from prospector.storage.repositories import WebsiteRepo
 
 log = structlog.get_logger(__name__)
@@ -92,7 +93,7 @@ def start_run(
         if previous is not None:
             if not abandon_previous:
                 raise UnfinishedRunError(previous.run_id)
-            runs.mark_finished(previous.run_id)
+            runs.set_status(previous, RunStatus.STOPPED, message="Abandoned for a new run.")
             dropped = clear_queues(conn)
             log.warning("run.abandoned", run_id=previous.run_id, dropped_jobs=dropped)
 
@@ -100,10 +101,7 @@ def start_run(
         if only is not None:
             sites = [w for w in sites if w.domain in only]
         sites = sites[:limit] if limit else sites
-        run = runs.create()
-        run.max_pages = max_pages
-        run.save_pages = save_pages
-        s.flush()
+        run = create_run(s, status=RunStatus.RUNNING, max_pages=max_pages, save_pages=save_pages)
         runs.add_items(run.run_id, [w.id for w in sites])
         plan = RunPlan(run_id=run.run_id, items=len(sites))
         domains = [w.domain for w in sites]
@@ -136,6 +134,8 @@ def resume_run(
                 f"No run {run_id} found." if run_id else "There is no unfinished run to resume."
             )
         items = runs.unfinished_items(run.run_id)
+        if run.status in (RunStatus.PAUSED.value, RunStatus.FAILED.value):
+            runs.set_status(run, RunStatus.RUNNING, message="")
         plan = RunPlan(run_id=run.run_id, items=len(items), resumed=True)
 
     domains = [domain for _, domain in items]
@@ -160,7 +160,10 @@ def retry_failed(
         dlq = DeadLetterRepo(s)
         dead = dlq.list(limit=limit)
         runs = RunRepo(s)
-        run = runs.create()
+        try:
+            run = create_run(s, status=RunStatus.RUNNING, source="retry")
+        except ActiveRunError as exc:
+            raise UnfinishedRunError(exc.run_id) from None
         ids = [dl.website_id for dl, _ in dead]
         runs.add_items(run.run_id, ids)
         websites = WebsiteRepo(s)

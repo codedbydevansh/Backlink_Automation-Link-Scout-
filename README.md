@@ -44,14 +44,25 @@ Docker; the commands run on your computer (Windows, macOS or Linux) or in Docker
 ```bash
 python -m pip install uv
 uv sync                                  # add --extra browser / sheets / dashboard as needed
-cp .env.example .env                     # then fill in the search login and USER_AGENT_CONTACT_EMAIL
 cp config.example.yaml config.yaml
 docker compose up -d --build             # Postgres, Redis, migrations, 4 workers, scheduler, backup
 uv run prospector stats
 ```
 
-`docker compose up -d` also starts the **scheduler**: once a day at 02:00 UTC it runs a paid
-discovery. For manual runs only, start `docker compose up -d --build worker` instead.
+The **scheduler** starts too but does nothing until you switch it on in the dashboard's Settings
+(or with `schedule.enabled` in `config.yaml`), because a daily run costs searches.
+
+Before the first `docker compose up`, create a file called `.env` next to `docker-compose.yml`:
+
+```ini
+DATABASE_URL=postgresql+psycopg://prospector:prospector@localhost:55432/prospector
+REDIS_URL=redis://localhost:56379/0
+USER_AGENT_CONTACT_EMAIL=
+DATAFORSEO_LOGIN=
+DATAFORSEO_PASSWORD=
+```
+
+Fill in the last three lines. Every other variable is optional; all of them are listed below.
 
 Then prove the setup with one small live run. It has hard limits (3 searches in total, 5 sites,
 8 pages per site); the first run spends 1 search and repeats are free:
@@ -237,7 +248,7 @@ The budget guard and the "already searched this month" cache work for any provid
 ## Running it in production (Docker)
 
 ```bash
-cp .env.example .env && cp config.example.yaml config.yaml   # fill in
+cp config.example.yaml config.yaml   # and create .env, see Setup
 docker compose up -d --build
 docker compose run --rm app stats
 docker compose run --rm app export --label dofollow --out /exports/leads.csv   # -> ./exports/
@@ -311,7 +322,7 @@ runs and CI.
 
 | Symptom | Fix |
 |---|---|
-| `DATABASE_URL: Field required` or another config error at start-up | Create `.env` from `.env.example`. The message names the bad key. |
+| `DATABASE_URL: Field required` or another config error at start-up | Create `.env` as shown in Setup. The message names the bad key. |
 | `USER_AGENT_CONTACT_EMAIL is not set; refusing to crawl` | Set it in `.env`. It is required for polite crawling. |
 | `Cannot connect to the database` / `Cannot connect to Redis` | `docker compose up -d postgres redis`; check the URLs in `.env`. |
 | `Run … is not finished` | `prospector run --resume`, or `--abandon-previous` to start over. |

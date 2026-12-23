@@ -23,6 +23,10 @@ EXPECTED_TABLES = {
     "crawl_runs",
     "run_items",
     "dead_letters",
+    "audit_log",
+    "app_settings",
+    "saved_views",
+    "worker_heartbeats",
     "alembic_version",
 }
 

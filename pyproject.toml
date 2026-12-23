@@ -24,12 +24,13 @@ dependencies = [
     "structlog>=24.1",
     "sentry-sdk>=2.0",
     "prometheus-client>=0.20",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
 browser = ["playwright>=1.42"]
 sheets = ["gspread>=6.0"]
-dashboard = ["streamlit>=1.32"]
 
 [project.scripts]
 prospector = "prospector.cli:app"

@@ -1,11 +1,11 @@
 """Daily scheduler (the docker-compose ``scheduler`` service).
 
-Once a day at ``schedule.run_at`` (UTC):
-1. purge contacts not seen for ``schedule.purge_contacts_months`` (data retention);
-2. discovery for every niche, if ``schedule.discover`` and its login or key is set
-   (the monthly search budget still applies);
-3. start a crawl run for the new sites, or resume the previous run if it is unfinished.
-   Only jobs are enqueued: the ``worker`` containers do the crawling.
+Off until ``schedule.enabled`` is set, in config.yaml or in the dashboard, because a daily run
+costs searches. Once a day at ``schedule.run_at`` (UTC) it:
+1. purges contacts not seen for ``schedule.purge_contacts_months`` (data retention);
+2. starts a run: search every niche (if ``schedule.discover`` and the search login is set; the
+   monthly budget still applies) and crawl what is found. If a run is still open, it leaves
+   that one alone. The ``worker`` containers do the work.
 
 A failed step is logged and alerted, and the next steps still run. ``--once`` runs the
 job immediately and exits, so a host crontab or an Airflow task can drive it instead.
@@ -86,17 +86,10 @@ def run_steps(steps: list[Step], now: Callable[[], datetime] = utcnow) -> DailyR
 
 def daily_steps(app_ctx) -> list[Step]:
     """The production steps, bound to settings/config from ``app_ctx``."""
-    import asyncio
-    import uuid
-
     from prospector.config import ConfigError
-    from prospector.queue.connection import get_redis
-    from prospector.queue.runner import (
-        NothingToResumeError,
-        UnfinishedRunError,
-        resume_run,
-        start_run,
-    )
+    from prospector.discovery.providers import make_provider
+    from prospector.queue import connection
+    from prospector.queue.control import ActiveRunError, request_run
     from prospector.storage.db import make_engine, make_session_factory, session_scope
     from prospector.storage.repositories import Repos, months_ago
 
@@ -114,52 +107,27 @@ def daily_steps(app_ctx) -> list[Step]:
 
         steps.append(("purge-contacts", purge))
 
-    if cfg.schedule.discover:
-
-        def discover() -> str:
-            from prospector.discovery.providers import make_provider
-            from prospector.discovery.service import DiscoveryService
-
+    def run() -> str:
+        pages, note = 0, "search is switched off"
+        if cfg.schedule.discover:
             try:
-                provider = make_provider(app_ctx)
+                make_provider(app_ctx)
+                pages, note = cfg.search.max_pages, f"up to {cfg.search.max_pages} pages per query"
             except ConfigError as exc:
-                return f"skipped ({exc})"
-
-            async def _run():
-                async with provider:
-                    service = DiscoveryService(cfg, factory, provider, run_id=uuid.uuid4().hex)
-                    return await service.run(niche=None, seeds=_seeds(cfg))
-
-            return " ".join(asyncio.run(_run()).summary_lines()[:3])
-
-        steps.append(("discover", discover))
-
-    def crawl() -> str:
-        conn = get_redis(app_ctx.settings.redis_url)
+                note = f"no search ({exc})"
+        conn = connection.get_redis(app_ctx.settings.redis_url)
         try:
-            try:
-                plan = start_run(factory, conn, cfg)
-                return f"started run {plan.run_id}: {plan.enqueued} site(s) queued"
-            except UnfinishedRunError:
-                try:
-                    plan = resume_run(factory, conn, cfg)
-                except NothingToResumeError:
-                    return "previous run still being processed; nothing to re-queue"
-                return f"resumed run {plan.run_id}: {plan.enqueued} site(s) re-queued"
+            run_id = request_run(
+                factory, conn, cfg, pages=pages, source="scheduler", actor="scheduler"
+            )
+        except ActiveRunError as exc:
+            return f"run {exc.run_id} is still open; nothing started"
         finally:
             conn.close()
+        return f"started run {run_id}: {note}"
 
-    steps.append(("crawl", crawl))
+    steps.append(("run", run))
     return steps
-
-
-def _seeds(cfg) -> list:
-    """Seed CSV, if configured and present (the Sheet needs credentials: CLI only)."""
-    from prospector.discovery.seeds import read_seed_csv
-
-    if cfg.seed_csv and cfg.seed_csv.is_file():
-        return read_seed_csv(cfg.seed_csv)
-    return []
 
 
 def notify(report: DailyReport, webhook_url: str | None) -> None:
@@ -173,18 +141,32 @@ def notify(report: DailyReport, webhook_url: str | None) -> None:
 
 def run_forever(
     job: Callable[[], object],
-    run_at: str,
+    run_at: str | Callable[[], str | None],
     *,
     now: Callable[[], datetime] = utcnow,
     sleep: Callable[[float], None] = time.sleep,
     max_cycles: int | None = None,
 ) -> None:
-    """Sleep until each ``run_at`` (UTC) and run ``job``. ``max_cycles`` is for tests."""
+    """Sleep until each ``run_at`` (UTC) and run ``job``. ``run_at`` may be a function: it is
+    asked again at every wake-up, so changed settings apply without a restart, and ``None``
+    means switched off. ``max_cycles`` is for tests."""
+    current = run_at if callable(run_at) else lambda: run_at
     cycles = 0
+    planned: str | None = None
+    due = now()
     while max_cycles is None or cycles < max_cycles:
-        due = next_run_time(now(), run_at)
-        log.info("schedule.waiting", next_run=due.isoformat())
-        while (remaining := (due - now()).total_seconds()) > 0:
-            sleep(min(remaining, 300))  # wake up regularly: survives clock changes
+        wanted = current()
+        if wanted != planned:
+            planned = wanted
+            if planned:
+                due = next_run_time(now(), planned)
+            log.info("schedule.planned", next_run=due.isoformat() if planned else "off")
+        if planned is None:
+            sleep(60)
+            continue
+        if (remaining := (due - now()).total_seconds()) > 0:
+            sleep(min(remaining, 60 if callable(run_at) else 300))
+            continue
         job()
         cycles += 1
+        due = next_run_time(now(), planned)

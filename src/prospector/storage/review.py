@@ -1,7 +1,8 @@
 """Manual review queue: sites whose link label a human should check.
 
 A site is in the queue when its link policy has ``needs_review`` (stated and observed
-disagree) or ``confidence < REVIEW_CONFIDENCE``, and nobody has reviewed it yet.
+disagree, or a new crawl contradicts a label set by hand) or ``confidence`` is below
+``REVIEW_CONFIDENCE``.
 Flagged sites come first, then the least certain.
 """
 
@@ -39,6 +40,8 @@ class ReviewItem:
 
     def why(self) -> str:
         p = self.policy
+        if p.manual_label is not None and p.needs_review:
+            return f"you said {p.manual_label}, a new crawl says {p.auto_label}"
         if p.observed_ratio is None and p.stated_policy == "not_mentioned":
             return "no usable link evidence found"
         if p.observed_ratio is None:
@@ -50,9 +53,10 @@ class ReviewItem:
 
 def _queue_filter():
     return and_(
-        LinkPolicy.reviewed_at.is_(None),
+        # a site reviewed before comes back only when a new crawl contradicts the person
         or_(LinkPolicy.needs_review.is_(True), LinkPolicy.confidence < REVIEW_CONFIDENCE),
         Website.status == SiteStatus.CRAWLED.value,
+        Website.excluded.is_(False),
     )
 
 

@@ -48,6 +48,7 @@ alerts:                      # sent to ALERT_WEBHOOK_URL (Discord or Slack) if s
   min_items: 10              # ...but only after 10 sites have finished
 
 schedule:                    # docker compose "scheduler" service
+  enabled: false             # a daily run costs searches; switch it on here or in Settings
   run_at: "02:00"            # daily, UTC: purge -> discover -> queue a crawl run
   discover: true             # needs the search login; the monthly budget applies
   purge_contacts_months: 12  # data retention; null keeps contacts forever

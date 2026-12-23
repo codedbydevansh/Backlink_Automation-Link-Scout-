@@ -179,6 +179,7 @@ class AlertsConfig(_Strict):
 class ScheduleConfig(_Strict):
     """The docker-compose scheduler service (`prospector scheduler`)."""
 
+    enabled: bool = Field(False, description="Off by default: a daily run costs searches")
     run_at: str = Field("02:00", description="Daily start time, HH:MM UTC")
     discover: bool = Field(True, description="Run discovery before the crawl")
     purge_contacts_months: int | None = Field(12, ge=1, description="null = keep forever")
@@ -270,7 +271,7 @@ def load_settings(**overrides: Any) -> Settings:
     except ValidationError as exc:
         raise ConfigError(
             _format_validation_error("environment (.env)", exc)
-            + "\nSee .env.example for the expected variables."
+            + "\nThe README lists the expected variables (.env)."
         ) from None
 
 
@@ -327,8 +328,23 @@ class AppContext:
         return resolve_config_path(self._config_path).resolve()
 
     @cached_property
-    def config(self) -> AppConfig:
+    def file_config(self) -> AppConfig:
+        """config.yaml alone, without the changes made in the dashboard."""
         return self._config or load_config(self._config_path)
+
+    @cached_property
+    def config(self) -> AppConfig:
+        """The configuration in effect: config.yaml plus the saved dashboard changes."""
+        base = self.file_config
+        if self._config is not None:
+            return base
+        try:
+            url = self.settings.database_url
+        except ConfigError:
+            return base  # commands that need the database report this themselves
+        from prospector.storage.app_settings import config_from_database
+
+        return config_from_database(base, url)
 
     def require_search_key(self) -> SecretStr:
         """API key for the configured search provider, or a clear error."""

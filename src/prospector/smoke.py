@@ -49,6 +49,7 @@ MAX_PAGES = 8
 NICHE = "web development"
 QUERY = '"web development" "write for us"'
 RUN_TIMEOUT = 20 * 60
+RUN_OVER = ("completed", "stopped", "failed", "paused")
 
 
 class SmokeTestError(RuntimeError):
@@ -103,7 +104,7 @@ class SmokeResult:
 
     @property
     def ok(self) -> bool:
-        return self.summary["status"] == "finished" and not any(self.duplicates.values())
+        return self.summary["status"] == "completed" and not any(self.duplicates.values())
 
 
 # ------------------------------------------------------------------ preflight
@@ -212,7 +213,7 @@ def wait_for_run(
         if summary["states"] != shown:
             shown = summary["states"]
             echo("  " + ", ".join(f"{k} {v}" for k, v in sorted(shown.items())))
-        if summary["status"] == "finished" or time.monotonic() > deadline:
+        if summary["status"] in RUN_OVER or time.monotonic() > deadline:
             return summary
         sleep(2)
 

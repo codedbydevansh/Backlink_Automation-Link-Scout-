@@ -304,6 +304,7 @@ async def crawl_domain(
     limiter: DomainRateLimiter | None = None,
     max_pages: int | None = None,
     on_page: Callable[[str, FetchedPage], None] | None = None,
+    before_page: Callable[[], None] | None = None,
     sleep=asyncio.sleep,
 ) -> SiteCrawlResult:
     ua = build_user_agent(contact_email)
@@ -321,6 +322,7 @@ async def crawl_domain(
             timeout=config.crawl.timeout,
             renderer=renderer,
             on_page=on_page,
+            before_page=before_page,
             log=log_fetch,
             sleep=sleep,
         )
@@ -476,6 +478,7 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     """RQ handler: crawl ``domain`` and store the outcome."""
     from prospector.queue.checkpoint import RunRepo
     from prospector.queue.jobs import PermanentError
+    from prospector.queue.run_state import stop_check
 
     if not ctx.contact_email:
         raise ConfigError("USER_AGENT_CONTACT_EMAIL is not set; refusing to crawl.")
@@ -505,6 +508,7 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
             limiter=limiter,
             max_pages=max_pages,
             on_page=page_saver(data_dir() / "pages" / run_id / domain) if save_pages else None,
+            before_page=stop_check(ctx.session_factory, run_id),
         )
     )
     extraction = extract_result(result, _summariser(ctx), ctx.config.classifier, db_log)
