@@ -243,12 +243,17 @@ def _split_topics(text: str) -> list[str]:
     return [t for raw in _SPLIT_TOPICS.split(text) if (t := _clean_topic(raw))]
 
 
+_LABEL_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6", "p", "strong", "b")
+
+
 def _topics_from_lists(root: Tag) -> list[str]:
     """<ul>/<ol> lists that follow a 'Topics we accept' style heading or paragraph."""
     out: list[str] = []
-    for lst in root.find_all(["ul", "ol"]):
-        label = lst.find_previous(["h1", "h2", "h3", "h4", "h5", "h6", "p", "strong", "b"])
-        label_text = label.get_text(" ", strip=True) if label else ""
+    label_text = ""
+    for lst in root.find_all([*_LABEL_TAGS, "ul", "ol"]):  # in page order
+        if lst.name in _LABEL_TAGS:
+            label_text = lst.get_text(" ", strip=True)
+            continue
         if not _TOPIC_HEADING.search(label_text) or _NOT_TOPIC_HEADING.search(label_text):
             continue
         rows = lst.find_all("li", recursive=False)

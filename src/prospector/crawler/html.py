@@ -26,8 +26,26 @@ def safe_urljoin(base: str, href: str) -> str:
     return url
 
 
+# Tags that never close by themselves, so open ones really are levels of nesting.
+_LEVEL = re.compile(
+    r"<(/?)(div|span|section|article|main|a|b|i|u|em|strong|font|big|small|ul|ol|table|"
+    r"blockquote|center|code|sub|sup)\b",
+    re.I,
+)
+MAX_DEPTH = 300  # real pages stay below 100; reading time grows with the square of the depth
+
+
+def _cut_absurd_depth(html: str) -> str:
+    depth = 0
+    for tag in _LEVEL.finditer(html):
+        depth = max(0, depth - 1) if tag.group(1) else depth + 1
+        if depth > MAX_DEPTH:
+            return html[: tag.start()]
+    return html
+
+
 def soup_of(html: str) -> BeautifulSoup:
-    return BeautifulSoup(html or "", "lxml")
+    return BeautifulSoup(_cut_absurd_depth(html or ""), "lxml")
 
 
 def visible_text(html: str | BeautifulSoup) -> str:

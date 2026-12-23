@@ -154,6 +154,15 @@ class ArticleData:
 
 
 def parse_date(value: str | None) -> datetime | None:
+    """The date in UTC, or None. Pages hold dates that do not exist ("0000-00-00" is what some
+    blog systems write for "none"): that is no date, and no reason to lose the page."""
+    try:
+        return _parse_date(value)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _parse_date(value: str | None) -> datetime | None:
     if not value or not isinstance(value, str):
         return None
     value = value.strip()
@@ -191,7 +200,7 @@ def published_date(soup: BeautifulSoup, url: str) -> datetime | None:
         if dt := parse_date(time["datetime"]):
             return dt
     if m := _DATE_IN_URL.search(urlsplit(url).path):
-        return datetime(int(m[1]), int(m[2]), int(m[3] or 1), tzinfo=UTC)
+        return parse_date(f"{int(m[1]):04}-{int(m[2]):02}-{int(m[3] or 1):02}")
     return None
 
 

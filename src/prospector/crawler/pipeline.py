@@ -22,6 +22,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import signal
+import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -76,12 +78,38 @@ log = structlog.get_logger(__name__)
 
 MAX_CONTACT_LENGTH = Contact.__table__.columns["value"].type.length
 REFUSED_STATUSES = {401, 403}  # the site does not want us: never retried
+CPU_SECONDS = 90  # per site; the slowest of 215 real sites needed 4
 ENOUGH_GUESTS = 3  # guest articles; with these, no further source is searched
 AUTHOR_SITEMAP = re.compile(r"author|contributor|categor", re.I)
 
 
 class TransientCrawlError(Exception):
     """Worth retrying later (network trouble, robots.txt unreachable...)."""
+
+
+class TooMuchWorkError(Exception):
+    """A site's pages took far more computing time than any normal site needs."""
+
+
+@contextmanager
+def cpu_limit(seconds: float):
+    """Stop code that computes for longer than ``seconds``. Waiting does not count, so slow
+    websites are not affected. Linux only, where the workers run; does nothing elsewhere."""
+    in_main = threading.current_thread() is threading.main_thread()
+    if not hasattr(signal, "SIGVTALRM") or not in_main:
+        yield
+        return
+
+    def stop(*_args) -> None:
+        raise TooMuchWorkError(f"its pages needed more than {seconds:g} s of computing time")
+
+    before = signal.signal(signal.SIGVTALRM, stop)
+    signal.setitimer(signal.ITIMER_VIRTUAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, before)
 
 
 @dataclass
@@ -519,6 +547,16 @@ def _summariser(ctx: Any) -> Summariser:
 
 def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     """RQ handler: crawl ``domain`` and store the outcome."""
+    from prospector.queue.jobs import PermanentError
+
+    try:
+        with cpu_limit(CPU_SECONDS):
+            return _crawl_site(domain, run_id, ctx)
+    except TooMuchWorkError as exc:
+        raise PermanentError(f"{domain}: {exc}") from None
+
+
+def _crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     from prospector.queue.checkpoint import RunRepo
     from prospector.queue.jobs import PermanentError
     from prospector.queue.run_state import stop_check

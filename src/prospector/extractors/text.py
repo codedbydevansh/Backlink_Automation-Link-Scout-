@@ -117,9 +117,9 @@ def json_ld(soup: BeautifulSoup) -> Iterator[dict[str, Any]]:
     for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
         try:
             data = json.loads(script.string or script.get_text() or "")
-        except (ValueError, TypeError):
+            yield from walk(data)
+        except (ValueError, TypeError, RecursionError):  # broken, or nested without an end
             continue
-        yield from walk(data)
 
 
 def ld_types(obj: dict[str, Any]) -> set[str]:
