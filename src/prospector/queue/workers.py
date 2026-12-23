@@ -21,7 +21,13 @@ from redis import Redis
 from rq import SimpleWorker, Worker
 from rq.timeouts import TimerDeathPenalty
 
-from prospector.queue.connection import GOODBYE_FOR, get_queues, get_redis, goodbye_key
+from prospector.queue.connection import (
+    GOODBYE_FOR,
+    SafeJob,
+    get_queues,
+    get_redis,
+    goodbye_key,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -34,20 +40,22 @@ WORKER_TTL = 45  # RQ waits 15 s less than this for a job before it reports in a
 MAINTENANCE_EVERY = 60
 
 
-class _SaysGoodbye:
-    """RQ forgets a worker that stops properly just like one that is killed. This leaves a
-    note, so that only the killed one is shown as offline."""
+class _OurWorker:
+    """Runs only ``SafeJob``s, and says goodbye: RQ forgets a worker that stops properly just
+    like one that is killed. The note lets only the killed one be shown as offline."""
+
+    job_class = SafeJob
 
     def register_death(self) -> None:
         super().register_death()
         self.connection.set(goodbye_key(self.name), 1, ex=GOODBYE_FOR)
 
 
-class ForkingWorker(_SaysGoodbye, Worker):
+class ForkingWorker(_OurWorker, Worker):
     pass
 
 
-class InProcessWorker(_SaysGoodbye, SimpleWorker):
+class InProcessWorker(_OurWorker, SimpleWorker):
     pass
 
 

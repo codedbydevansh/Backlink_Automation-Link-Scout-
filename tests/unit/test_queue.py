@@ -6,7 +6,7 @@ import time
 from datetime import timedelta
 
 import pytest
-from rq.job import Job, JobStatus
+from rq.job import JobStatus
 from rq.scheduler import RQScheduler
 
 from prospector.config import AppConfig, CrawlConfig, QueueConfig
@@ -16,6 +16,7 @@ from prospector.queue.connection import (
     DEFAULT,
     HIGH,
     LOW,
+    SafeJob,
     get_queues,
     queue_name_for_priority,
 )
@@ -128,10 +129,10 @@ def test_enqueue_is_deduplicated(conn) -> None:
     assert enqueue_domain(conn, "alpha.com", "r2", cfg, priority=2) is False  # other queue too
     assert queued_job_count(conn) == 1
 
-    job = Job.fetch("alpha_com", connection=conn)
+    job = SafeJob.fetch("alpha_com", connection=conn)
     assert job.origin == HIGH
     assert job.meta == {"priority": 8, "retry_count": 0, "run_id": "r1"}
-    assert job.args == ("alpha.com", "r1")
+    assert job.args == ["alpha.com", "r1"]
     assert job.retries_left == 2
 
 
@@ -142,7 +143,7 @@ def test_finished_job_can_be_enqueued_again(conn, wc) -> None:
         RunRepo(s).add_items(run.run_id, [Repos(s).websites.get("alpha.com").id])
     assert enqueue_domain(conn, "alpha.com", "r1", cfg)
     work(conn)
-    assert Job.fetch("alpha_com", connection=conn).get_status() == JobStatus.FINISHED
+    assert SafeJob.fetch("alpha_com", connection=conn).get_status() == JobStatus.FINISHED
     assert enqueue_domain(conn, "alpha.com", "r1", cfg) is True
 
 
@@ -196,7 +197,7 @@ def test_retries_then_dead_letter(factory, conn, wc, handler) -> None:
         assert site.last_crawled is not None
         item = RunRepo(s).item(plan.run_id, site.id)
         assert item.attempts == 3
-    assert Job.fetch("bad_co_in", connection=conn).meta["retry_count"] == 3
+    assert SafeJob.fetch("bad_co_in", connection=conn).meta["retry_count"] == 3
     assert run_summary(factory, plan.run_id)["status"] == "completed"
 
 
@@ -257,7 +258,7 @@ def test_live_lock_is_renewed(conn) -> None:
 
 def _started(conn, domain: str) -> None:
     enqueue_domain(conn, domain, "r1", make_config())
-    Job.fetch(job_id_for(domain), connection=conn).set_status(JobStatus.STARTED)
+    SafeJob.fetch(job_id_for(domain), connection=conn).set_status(JobStatus.STARTED)
 
 
 def test_orphans_are_told_apart_from_running_jobs(conn) -> None:
@@ -275,7 +276,7 @@ def test_orphans_are_told_apart_from_running_jobs(conn) -> None:
 
 def test_resume_replaces_only_the_killed_workers_job(factory, conn, wc) -> None:
     plan = start_run(factory, conn, wc.config)
-    Job.fetch(job_id_for("alpha.com"), connection=conn).set_status(JobStatus.STARTED)
+    SafeJob.fetch(job_id_for("alpha.com"), connection=conn).set_status(JobStatus.STARTED)
     resumed = resume_run(factory, conn, wc.config)
     assert resumed.run_id == plan.run_id
     assert (resumed.enqueued, resumed.already_queued) == (1, 2)
@@ -355,7 +356,7 @@ def test_resume_skips_jobs_still_queued(factory, conn, wc) -> None:
 def test_resume_replaces_orphaned_started_job(conn) -> None:
     cfg = make_config()
     enqueue_domain(conn, "alpha.com", "r1", cfg)
-    job = Job.fetch("alpha_com", connection=conn)
+    job = SafeJob.fetch("alpha_com", connection=conn)
     job.set_status(JobStatus.STARTED)  # worker died mid-job
     assert enqueue_domain(conn, "alpha.com", "r1", cfg) is False
     assert enqueue_domain(conn, "alpha.com", "r1", cfg, replace_abandoned=True) is True
@@ -396,7 +397,7 @@ def test_retry_failed_requeues_dead_letters(factory, conn, wc, handler) -> None:
     with session_scope(factory) as s:
         assert DeadLetterRepo(s).count() == 0
         assert Repos(s).websites.get("bad.co.in").status == "new"
-    assert Job.fetch("bad_co_in", connection=conn).origin == LOW
+    assert SafeJob.fetch("bad_co_in", connection=conn).origin == LOW
 
     work(conn)
     assert item_states(factory, plan.run_id)["bad.co.in"] == "done"

@@ -19,14 +19,20 @@ from datetime import datetime, timedelta
 
 import structlog
 from redis import Redis
-from rq import Queue, Worker
+from rq.exceptions import DeserializationError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospector.config import AppConfig
 from prospector.queue.checkpoint import RunRepo, new_run_id
-from prospector.queue.connection import DEFAULT_PRIORITY, HIGH, get_queues, goodbye_key
+from prospector.queue.connection import (
+    DEFAULT_PRIORITY,
+    HIGH,
+    get_queue,
+    get_queues,
+    goodbye_key,
+)
 from prospector.queue.dlq import DeadLetterRepo
 from prospector.queue.enqueue import clear_queues, enqueue_domain, queued_job_count
 from prospector.queue.locks import is_locked
@@ -39,6 +45,7 @@ from prospector.queue.run_state import (
     settle,
     stop_check,
 )
+from prospector.queue.workers import InProcessWorker
 from prospector.storage import audit
 from prospector.storage.db import session_scope
 from prospector.storage.models import (
@@ -197,7 +204,7 @@ def _enqueue(
 def enqueue_discovery(conn: Redis, run_id: str) -> None:
     from prospector.queue.discovery_job import run_discovery
 
-    Queue(HIGH, connection=conn).enqueue_call(
+    get_queue(conn, HIGH).enqueue_call(
         run_discovery, args=(run_id,), timeout=DISCOVERY_TIMEOUT, result_ttl=3600
     )
 
@@ -390,13 +397,16 @@ def sync_workers(factory: sessionmaker[Session], conn: Redis) -> list[dict]:
     as offline instead of silently missing."""
     now = utcnow()
     seen: dict[str, WorkerHeartbeat] = {}
-    for w in Worker.all(connection=conn):
+    for w in InProcessWorker.all(connection=conn):
         beat = w.last_heartbeat
         if w.death_date is not None:
             continue
         beat = beat.replace(tzinfo=now.tzinfo) if beat and beat.tzinfo is None else beat
-        job = w.get_current_job()
-        domain = job.args[0] if job is not None and len(job.args) == 2 else None
+        try:
+            job = w.get_current_job()
+            domain = job.args[0] if job is not None and len(job.args) == 2 else None
+        except DeserializationError:  # not a job of ours
+            domain = None
         seen[w.name] = WorkerHeartbeat(
             name=w.name, hostname=w.hostname, seen_at=beat or now, current_domain=domain
         )

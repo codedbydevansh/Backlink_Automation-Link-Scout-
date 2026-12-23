@@ -7,12 +7,18 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 
 from redis import Redis
-from rq import Callback, Queue, Retry
+from rq import Callback, Retry
 from rq.exceptions import DuplicateJobError, NoSuchJobError
 from rq.job import Job, JobStatus
 
 from prospector.config import AppConfig
-from prospector.queue.connection import DEFAULT_PRIORITY, get_queues, queue_name_for_priority
+from prospector.queue.connection import (
+    DEFAULT_PRIORITY,
+    SafeJob,
+    get_queue,
+    get_queues,
+    queue_name_for_priority,
+)
 from prospector.queue.jobs import on_job_failure, process_domain
 from prospector.queue.locks import lock_ms_left
 
@@ -50,7 +56,7 @@ def find_orphans(
     orphans: set[str] = set()
     for domain in domains:
         try:
-            job = Job.fetch(job_id_for(domain), connection=conn)
+            job = SafeJob.fetch(job_id_for(domain), connection=conn)
         except NoSuchJobError:
             continue
         if job.get_status(refresh=False) == JobStatus.STARTED and not _just_started(job):
@@ -96,7 +102,7 @@ def enqueue_domain(
     replaced. With ``replace_abandoned`` (resume after a crash, see ``find_orphans``) a job
     stuck in ``started`` is replaced too.
     """
-    queue = Queue(queue_name_for_priority(priority), connection=conn)
+    queue = get_queue(conn, queue_name_for_priority(priority))
     job_id = job_id_for(domain)
     max_retries = config.crawl.max_retries
 
@@ -123,7 +129,7 @@ def enqueue_domain(
         except DuplicateJobError:
             pass
         try:
-            existing = Job.fetch(job_id, connection=conn)
+            existing = SafeJob.fetch(job_id, connection=conn)
             status = existing.get_status(refresh=True)
         except NoSuchJobError:
             continue
