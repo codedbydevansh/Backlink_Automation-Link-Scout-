@@ -40,6 +40,7 @@ REVIEW_BELOW = 0.6
 _STATED_AS_LABEL = {
     StatedPolicy.DOFOLLOW: FinalLabel.DOFOLLOW,
     StatedPolicy.NOFOLLOW: FinalLabel.NOFOLLOW,
+    StatedPolicy.MIXED: FinalLabel.MIXED,
     StatedPolicy.SPONSORED: FinalLabel.NOFOLLOW,  # rel=sponsored passes no link equity
     StatedPolicy.UGC: FinalLabel.NOFOLLOW,
 }

@@ -42,9 +42,13 @@ D, N, S, U, NM = (
         ("All outbound links are nofollow.", N),
         ("Links will be no-follow.", N),
         ("We add a no follow attribute to every link.", N),
-        ('Commercial links get rel="sponsored".', S),
-        ("Paid links are marked as sponsored.", S),
-        ("Comment links carry the UGC attribute.", U),
+        ('Links in guest posts get rel="sponsored".', S),
+        ("Your links are marked as sponsored.", S),
+        ("All your links carry the UGC attribute.", U),
+        # rules for other links say nothing about a guest author's
+        ('Commercial links get rel="sponsored".', NM),
+        ("Paid links are marked as sponsored.", NM),
+        ("Comment links carry the UGC attribute.", NM),
         # negation
         ("We do not provide dofollow links.", N),
         ("We don't give any do-follow backlinks.", N),
@@ -52,9 +56,9 @@ D, N, S, U, NM = (
         ("Dofollow links are not provided.", N),
         ("We never use nofollow on author links.", D),
         ("Your link won't be nofollow.", D),
-        # precedence: a dofollow bio link beats nofollow body links
-        ("One dofollow link in the bio. Links in the body are nofollow.", D),
-        ("Body links are nofollow. You get one dofollow bio link.", D),
+        # bio and body differ
+        ("One dofollow link in the bio. Links in the body are nofollow.", StatedPolicy.MIXED),
+        ("Body links are nofollow. You get one dofollow bio link.", StatedPolicy.MIXED),
         ("All links are nofollow. Sponsored links are marked sponsored.", N),
         # ordinary English and pricing talk are not link policy
         ("Please do follow our formatting rules.", NM),
@@ -69,11 +73,12 @@ def test_stated_policy(text, policy) -> None:
     if policy == NM:
         assert result.evidence is None
     else:
-        assert result.evidence and result.evidence in text  # the exact sentence
+        assert result.evidence
+        assert all(e in text for e in result.evidence.split(" … "))  # the exact sentences
 
 
 def test_stated_evidence_is_the_deciding_sentence() -> None:
-    text = "Write 1,000 words. Links in the body are nofollow. You get one dofollow bio link."
+    text = "Write 1,000 words. Sponsored links are nofollow. You get one dofollow bio link."
     assert stated_policy(text) == StatedResult(D, "You get one dofollow bio link.")
     assert stated_policy(None) == StatedResult(NM)
 

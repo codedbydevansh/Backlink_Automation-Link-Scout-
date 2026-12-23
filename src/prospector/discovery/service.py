@@ -10,15 +10,18 @@ Money guards:
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from urllib.parse import urlsplit, urlunsplit
 
 import structlog
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospector.config import AppConfig
+from prospector.crawler.page_finder import names_guidelines
 from prospector.discovery.blocklist import Blocklist
 from prospector.discovery.providers.base import (
     FatalProviderError,
@@ -39,6 +42,9 @@ log = structlog.get_logger(__name__)
 RULED_OUT = {SiteStatus.SKIPPED.value, SiteStatus.BLOCKED.value}
 
 
+_TRACKING = re.compile(r"(utm_\w+|srsltid|gclid|fbclid)=", re.I)
+
+
 def _keep_going() -> bool:
     return False
 
@@ -52,6 +58,15 @@ class Candidate:
     value: str
     niche: str | None
     source: str
+
+    @property
+    def page(self) -> str | None:
+        """The exact page, if the value names one and not only a site."""
+        parts = urlsplit(self.value)
+        if parts.scheme not in ("http", "https") or not parts.path.strip("/"):
+            return None
+        query = "&".join(q for q in parts.query.split("&") if not _TRACKING.match(q))
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
 @dataclass(frozen=True)
@@ -347,6 +362,8 @@ class DiscoveryService:
                 report.invalid += 1
             elif domain in unique or domain in self._seen:
                 report.duplicates += 1
+                if domain in unique and better_page(c.page, unique[domain].page):
+                    unique[domain] = replace(unique[domain], value=c.value)
             elif self.blocklist.is_blocked(domain):
                 report.blocked += 1
             else:
@@ -363,10 +380,14 @@ class DiscoveryService:
         for domain, cand in unique.items():
             existing = repos.websites.get(domain)
             if existing is None:
-                repos.websites.upsert(domain, niche=cand.niche, status=SiteStatus.NEW)
+                repos.websites.upsert(
+                    domain, niche=cand.niche, status=SiteStatus.NEW, found_url=cand.page
+                )
                 report.new_sites += 1
                 waiting.append(domain)
                 continue
+            if better_page(cand.page, existing.found_url):
+                repos.websites.upsert(domain, found_url=cand.page)
             if not existing.niche and cand.niche:
                 repos.websites.upsert(domain, niche=cand.niche)
             if existing.status in RULED_OUT or existing.excluded:
@@ -381,6 +402,13 @@ class DiscoveryService:
                 report.requeued_sites += 1
                 waiting.append(domain)
         return waiting
+
+
+def better_page(new: str | None, old: str | None) -> bool:
+    """Keep the first page found, unless a later one looks more like an invitation."""
+    if new is None:
+        return False
+    return old is None or (names_guidelines(new) and not names_guidelines(old))
 
 
 def _public(report: DiscoveryReport) -> dict:

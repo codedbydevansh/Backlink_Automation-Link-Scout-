@@ -318,9 +318,9 @@ async def test_soft_404_guidelines_page_is_not_stored(clock) -> None:
     home = read("home.html").replace('<a href="/write-for-us/">Write for Us</a>', "")
     mount(respx.mock, {"/": html(home), "/write-for-us/": html("<main><h1>Blog</h1></main>")})
     res = await crawl(clock)
-    assert "guidelines" in res.pages  # fetched (200) ...
+    assert requested("/write-for-us/") and "guidelines" not in res.pages  # read, but no invitation
     extraction = extract_result(res)
-    assert extraction.guidelines is None  # ... but it isn't a guidelines page
+    assert extraction.guidelines is None
     assert not any("write-for-us" in c.source_url for c in extraction.contacts)
 
 

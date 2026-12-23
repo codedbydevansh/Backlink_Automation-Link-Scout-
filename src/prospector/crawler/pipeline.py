@@ -67,6 +67,7 @@ from prospector.crawler.rate_limiter import DomainRateLimiter, RedisRateLimiter
 from prospector.crawler.robots import RobotsUnavailableError
 from prospector.crawler.terms import find_scraping_prohibition
 from prospector.extractors.articles import BODY_ZONES, extract_article
+from prospector.extractors.guest_page import is_invitation
 from prospector.extractors.guest_signs import GuestSign, listing_sign, page_sign
 from prospector.extractors.site import SiteExtraction, extract_site
 from prospector.extractors.summariser import Summariser, make_summariser
@@ -144,8 +145,11 @@ class SiteCrawlResult:
 
 
 class SiteCrawler:
-    def __init__(self, domain: str, config: AppConfig, fetcher: Fetcher) -> None:
+    def __init__(
+        self, domain: str, config: AppConfig, fetcher: Fetcher, found_url: str | None = None
+    ) -> None:
         self.domain = domain
+        self.found_url = found_url  # the page that a search or a seed list named
         self.config = config
         self.f = fetcher
         self.unanswered: dict[str, list[str]] = {}  # stage -> temporary problems
@@ -253,22 +257,31 @@ class SiteCrawler:
     # ----------------------------------------------------------- key pages
 
     async def _key_pages(self, res: SiteCrawlResult, links: SiteLinks) -> None:
-        guideline_urls = links.guidelines[:2] or [
-            res.base_url + path for path in GUIDELINE_FALLBACK_PATHS
-        ]
-        for url in guideline_urls:
-            page = await self._try(url, "guidelines")
-            if page is not None:
-                res.pages["guidelines"] = page
+        # the page a search found is the best guess, then the site's own links, then usual names
+        known = [u for u in (self.found_url, *links.guidelines[:3]) if u]
+        guesses = [res.base_url + path for path in GUIDELINE_FALLBACK_PATHS]
+        for urls in (known, guesses):
+            if await self._guidelines(res, urls):
                 break
-        else:
-            if links.guidelines:  # a real link; guessed addresses may answer anything
+            if urls is known:  # guessed addresses may answer anything
                 self._stop_if_unanswered("guidelines")
         for role in ("contact", "about"):
             for url in getattr(links, role)[:1]:
                 page = await self._try(url, role)
                 if page is not None:
                     res.pages[role] = page
+
+    async def _guidelines(self, res: SiteCrawlResult, urls: list[str]) -> bool:
+        seen: set[str] = set()
+        for url in dict.fromkeys(urls):
+            page = await self._try(url, "guidelines")
+            if page is None or page.final_url in seen:
+                continue
+            seen.add(page.final_url)
+            if is_invitation(page.final_url, page.text):
+                res.pages["guidelines"] = page
+                return True
+        return False
 
     # ------------------------------------------------------------ articles
 
@@ -435,6 +448,7 @@ async def crawl_domain(
     max_pages: int | None = None,
     on_page: Callable[[str, FetchedPage], None] | None = None,
     before_page: Callable[[], None] | None = None,
+    found_url: str | None = None,
     sleep=asyncio.sleep,
 ) -> SiteCrawlResult:
     ua = build_user_agent(contact_email)
@@ -456,7 +470,7 @@ async def crawl_domain(
             log=log_fetch,
             sleep=sleep,
         )
-        return await SiteCrawler(domain, config, fetcher).crawl()
+        return await SiteCrawler(domain, config, fetcher, found_url).crawl()
 
 
 @contextmanager
@@ -627,7 +641,7 @@ def _crawl_site(domain: str, run_id: str, ctx: Any) -> str:
         site = Repos(s).websites.get(domain)
         if site is None:
             raise PermanentError(f"{domain} is not in the websites table")
-        website_id = site.id
+        website_id, found_url = site.id, site.found_url
         run = RunRepo(s).get(run_id)
         max_pages = run.max_pages if run is not None else None
         save_pages = run is not None and run.save_pages
@@ -650,6 +664,7 @@ def _crawl_site(domain: str, run_id: str, ctx: Any) -> str:
             max_pages=max_pages,
             on_page=page_saver(data_dir() / "pages" / run_id / domain) if save_pages else None,
             before_page=stop_check(ctx.session_factory, run_id),
+            found_url=found_url,
         )
     )
     extraction = extract_result(result, _summariser(ctx), ctx.config.classifier, db_log)

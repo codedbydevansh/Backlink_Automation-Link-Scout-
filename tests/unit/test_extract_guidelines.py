@@ -5,7 +5,6 @@ import pytest
 from prospector.extractors.guidelines import (
     accepted_topics,
     extract_guidelines,
-    looks_like_guidelines,
     pricing_info,
     word_count_rule,
 )
@@ -48,8 +47,10 @@ def test_rich_guidelines_page() -> None:
 
 def test_not_a_guidelines_page() -> None:
     assert extract_guidelines("https://x.com/", "<main><h1>Not found</h1></main>") is None
-    assert not looks_like_guidelines("Our pricing plans for agencies")
-    assert looks_like_guidelines("Become a contributor")
+    about = (
+        "<main><h1>What is guest posting?</h1><p>Most blogs accept guest posts for free.</p></main>"
+    )
+    assert extract_guidelines("https://x.com/blog/what-is-guest-posting/", about) is None
 
 
 @pytest.mark.parametrize(

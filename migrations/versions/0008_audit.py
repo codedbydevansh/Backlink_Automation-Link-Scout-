@@ -17,14 +17,27 @@ depends_on: str | Sequence[str] | None = None
 
 # table -> columns; a server default fills the rows that exist and is then removed
 _COLUMNS: dict[str, list[sa.Column]] = {
+    "websites": [sa.Column("found_url", sa.Text())],
     "sample_articles": [sa.Column("guest_sign", sa.String(30))],
     "link_policies": [
         sa.Column("guest_articles", sa.Integer(), nullable=False, server_default="0"),
     ],
 }
 
+_STATED = "'dofollow', 'nofollow', {}'sponsored', 'ugc', 'not_mentioned'"
+
+
+def _allow_stated(values: str) -> None:
+    with op.batch_alter_table("link_policies", schema=None) as b:
+        b.drop_constraint(op.f("ck_link_policies_stated_policy"), type_="check")
+    with op.batch_alter_table("link_policies", schema=None) as b:
+        b.create_check_constraint(
+            op.f("ck_link_policies_stated_policy"), f"stated_policy IN ({values})"
+        )
+
 
 def upgrade() -> None:
+    _allow_stated(_STATED.format("'mixed', "))
     for table, columns in _COLUMNS.items():
         with op.batch_alter_table(table, schema=None) as b:
             for column in columns:
@@ -36,6 +49,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(
+        "UPDATE link_policies SET stated_policy = 'not_mentioned' WHERE stated_policy = 'mixed'"
+    )
+    _allow_stated(_STATED.format(""))
     for table, columns in _COLUMNS.items():
         with op.batch_alter_table(table, schema=None) as b:
             for column in reversed(columns):

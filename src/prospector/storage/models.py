@@ -70,6 +70,7 @@ class Pricing(StrEnum):
 class StatedPolicy(StrEnum):
     DOFOLLOW = "dofollow"
     NOFOLLOW = "nofollow"
+    MIXED = "mixed"  # bio and article differ, or the page contradicts itself
     SPONSORED = "sponsored"
     UGC = "ugc"
     NOT_MENTIONED = "not_mentioned"
@@ -132,6 +133,8 @@ class Website(Base):
     first_seen: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
     last_crawled: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
     http_status: Mapped[int | None] = mapped_column(Integer)
+    # the page that a search or a seed list named; crawled first when looking for guidelines
+    found_url: Mapped[str | None] = mapped_column(Text)
     # taken out by hand: never crawled again and hidden from lists unless asked for
     excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 

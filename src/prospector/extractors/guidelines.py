@@ -8,20 +8,13 @@ from dataclasses import dataclass, field
 from bs4 import Tag
 
 from prospector.crawler.html import soup_of
+from prospector.extractors.guest_page import is_invitation
 from prospector.extractors.summariser import KeySentenceSummariser, Summariser
 from prospector.extractors.text import clean_text, main_content, text_sentences, truncate
 from prospector.storage.models import Pricing
 
 MAX_TOPICS = 25
 MAX_TOPIC_CHARS = 60
-
-# A real guidelines page talks about contributing; a soft-404 or homepage does not.
-_GUIDELINES_CUE = re.compile(
-    r"guest (post|article|blog|author|contribut|writ)|write for us|contribut(e|or|ion)s?\b|"
-    r"submission guidelines|submit (an?|your) (article|post|guest)|accept(ing)? (articles|posts)|"
-    r"sponsored (post|content|article)s?",
-    re.I,
-)
 
 # ------------------------------------------------------------------ word count
 
@@ -312,17 +305,13 @@ class Guidelines:
         return str(self.word_count) if self.word_count else None
 
 
-def looks_like_guidelines(text: str) -> bool:
-    return bool(_GUIDELINES_CUE.search(text))
-
-
 def extract_guidelines(
     url: str, html: str, summariser: Summariser | None = None
 ) -> Guidelines | None:
-    """None when the page isn't really a guidelines page (soft 404, generic page)."""
-    text = clean_text(html)
-    if not looks_like_guidelines(text):
+    """None when the page is not the site's own invitation to guest authors."""
+    if not is_invitation(url, html):
         return None
+    text = clean_text(html)
     summariser = summariser or KeySentenceSummariser()
     return Guidelines(
         url=url,

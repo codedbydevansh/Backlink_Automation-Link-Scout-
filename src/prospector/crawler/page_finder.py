@@ -96,6 +96,11 @@ def _score(role: str, url: str, text: str) -> int:
     return score
 
 
+def names_guidelines(url: str) -> bool:
+    """The address looks like a "write for us" page."""
+    return _score("guidelines", url, "") > 0 and not _LISTING_PATH.search(urlsplit(url).path)
+
+
 def find_site_links(html: str, base_url: str, domain: str) -> SiteLinks:
     soup = soup_of(html)
     links = [(u, t) for u, t in absolute_links(soup, base_url) if is_same_site(u, domain)]
