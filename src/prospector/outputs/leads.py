@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -60,6 +61,13 @@ SEP = "; "
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
+# stands in for the policy of a site that was not crawled
+_NOT_CLASSIFIED = LinkPolicy(
+    final_label="", confidence=0.0, needs_review=False, stated_policy="", observed_dofollow=0,
+    observed_nofollow=0, raw_dofollow=0, raw_nofollow=0,
+)  # fmt: skip
+
+
 @dataclass(frozen=True)
 class LeadFilter:
     niche: str | None = None
@@ -85,14 +93,21 @@ def _fmt_dt(value: datetime | None) -> str:
     return value.isoformat(timespec="seconds") if value else ""
 
 
-def lead_rows(session: Session, flt: LeadFilter | None = None) -> list[dict[str, object]]:
-    """Crawled sites with a link classification, best leads first."""
+def lead_rows(
+    session: Session, flt: LeadFilter | None = None, *, ids: Collection[int] | None = None
+) -> list[dict[str, object]]:
+    """Crawled sites with a link classification, best leads first. With ``ids``: exactly these
+    sites, also those that were never crawled (their label columns are empty)."""
     flt = flt or LeadFilter()
-    stmt = (
-        select(Website, LinkPolicy)
-        .join(LinkPolicy, LinkPolicy.website_id == Website.id)
-        .where(Website.status == SiteStatus.CRAWLED.value)
-    )
+    stmt = select(Website, LinkPolicy).outerjoin(LinkPolicy, LinkPolicy.website_id == Website.id)
+    if ids is not None:
+        stmt = stmt.where(Website.id.in_(list(ids)))
+    else:
+        stmt = stmt.where(
+            LinkPolicy.id.is_not(None),
+            Website.status == SiteStatus.CRAWLED.value,
+            Website.excluded.is_(False),
+        )
     if flt.niche:
         stmt = stmt.where(func.lower(Website.niche) == flt.niche.strip().lower())
     if flt.label is not None:
@@ -104,7 +119,9 @@ def lead_rows(session: Session, flt: LeadFilter | None = None) -> list[dict[str,
         stmt = stmt.where(
             or_(func.lower(Website.domain).like(like), func.lower(Website.site_name).like(like))
         )
-    stmt = stmt.order_by(LinkPolicy.confidence.desc(), Website.domain)
+    stmt = stmt.order_by(
+        LinkPolicy.confidence.is_(None), LinkPolicy.confidence.desc(), Website.domain
+    )
     sites = session.execute(stmt).all()
     if not sites:
         return []
@@ -137,6 +154,7 @@ def lead_rows(session: Session, flt: LeadFilter | None = None) -> list[dict[str,
 
     rows = []
     for w, p in sites:
+        p = p or _NOT_CLASSIFIED
         page = pages.get(w.id)
         found = contacts.get(w.id, {})
         rows.append(

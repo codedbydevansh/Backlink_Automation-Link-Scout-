@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     SecretStr,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -63,10 +64,17 @@ class Settings(BaseSettings):
     ollama_url: str | None = None
     user_agent_contact_email: str | None = None
     google_service_account_file: str | None = None
+    # the dashboard. Reachable from this computer only, unless a password is set.
+    dashboard_password: SecretStr | None = None
+    dashboard_allowed_hosts: str | None = None  # extra host names, comma separated
+    # set by docker-compose.yml: the container port is published on 127.0.0.1 only
+    dashboard_published_locally: bool = False
 
     @field_validator("*", mode="before")
     @classmethod
-    def _blank_is_none(cls, value: Any) -> Any:
+    def _blank_is_none(cls, value: Any, info: ValidationInfo) -> Any:
+        if info.field_name == "dashboard_published_locally" and not str(value).strip():
+            return False
         if isinstance(value, str) and not value.strip():
             return None
         return value

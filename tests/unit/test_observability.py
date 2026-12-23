@@ -38,6 +38,8 @@ SLACK = "https://hooks.slack.com/services/T0/B0/secret"
 
 @pytest.fixture
 def log_stream():
+    # a queue worker run by an earlier test leaves its own log level behind
+    logging.getLogger("rq.worker").setLevel(logging.NOTSET)
     stream = io.StringIO()
     configure_logging("json", "INFO", stream=stream)
     yield stream

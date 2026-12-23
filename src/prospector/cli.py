@@ -630,29 +630,68 @@ def stats(ctx: typer.Context) -> None:
 @app.command()
 def dashboard(
     ctx: typer.Context,
-    port: Annotated[int, typer.Option("--port", help="Local port.")] = 8501,
+    host: Annotated[
+        str, typer.Option("--host", help="Other than 127.0.0.1 needs DASHBOARD_PASSWORD.")
+    ] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port")] = 8700,
+    demo: Annotated[
+        bool, typer.Option("--demo", help="Show the made-up data of `seed-demo` instead.")
+    ] = False,
 ) -> None:
-    """Open the Streamlit dashboard (counts, lead search, review queue) on localhost."""
-    import importlib.util
-    import subprocess
-    import sys
+    """Open the control dashboard: runs, sites, review queue, settings."""
+    import uvicorn
 
-    from prospector.outputs import dashboard as dash
+    from prospector.dashboard.app import create_app
+    from prospector.dashboard.security import check_address
+    from prospector.demo import DEMO_REDIS_DB, demo_url
+    from prospector.queue import connection
+    from prospector.storage.db import make_engine, make_session_factory
+    from prospector.storage.migrate import upgrade
 
-    if importlib.util.find_spec("streamlit") is None:
-        _fail("The dashboard needs streamlit. Run: uv sync --extra dashboard")
     app_ctx = _app_ctx(ctx)
     try:
-        app_ctx.settings  # noqa: B018 - fail fast on a missing DATABASE_URL
+        settings = app_ctx.settings
+        password = settings.dashboard_password
+        check_address(
+            host,
+            password=password.get_secret_value() if password else None,
+            published_locally=settings.dashboard_published_locally,
+        )
+        app_ctx.file_config  # validate before starting  # noqa: B018
+        url = demo_url(settings.database_url) if demo else settings.database_url
+        if not demo:
+            upgrade(url)
+        conn = connection.get_redis(settings.redis_url) if demo else _redis(app_ctx)
+        if demo:  # demo actions must never reach the real queue
+            conn = connection.get_redis(f"{settings.redis_url.rsplit('/', 1)[0]}/{DEMO_REDIS_DB}")
+        service = create_app(app_ctx, make_session_factory(make_engine(url)), conn, demo=demo)
     except ConfigError as exc:
         _fail(exc)
-    cmd = [
-        sys.executable, "-m", "streamlit", "run", dash.__file__,
-        "--server.address", "127.0.0.1", "--server.port", str(port),
-        "--browser.gatherUsageStats", "false",
-    ]  # fmt: skip
-    with _child_env(app_ctx):
-        raise typer.Exit(subprocess.call(cmd))
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(f"Dashboard: http://localhost:{port}" + ("  (demo data)" if demo else ""))
+    uvicorn.run(
+        service, host=host, port=port, access_log=False, log_level="warning", log_config=None,
+        server_header=False, timeout_graceful_shutdown=2,
+    )  # fmt: skip
+
+
+@app.command("seed-demo")
+def seed_demo_cmd(
+    ctx: typer.Context,
+    sites: Annotated[int, typer.Option("--sites", min=10, max=50_000)] = 10_000,
+) -> None:
+    """Fill a separate demo database with made-up sites (for `dashboard --demo`)."""
+    from prospector.demo import seed_demo
+
+    try:
+        url = _app_ctx(ctx).settings.database_url
+        n = seed_demo(url, sites)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(f"Demo database filled with {n:,} made-up sites. Your own data was not touched.")
 
 
 @app.command()

@@ -48,6 +48,16 @@ ALLOWED_WRITE_CALLS: dict[str, tuple[str, str]] = {
 }
 
 
+# The dashboard's own routes: "@app.post('/api/...')" at the start of a line *receives* a
+# request, it cannot send one. Only this exact form, only in this file. The complete list of
+# those routes is checked in test_dashboard_api.
+ROUTE = re.compile(r"^    @app\.(post|put|delete)\((?=\s*[\"']/api/)", re.M)
+
+
+def _scanned(rel: str, text: str) -> str:
+    return ROUTE.sub("    @route(", text) if rel == "dashboard/app.py" else text
+
+
 def _source_files() -> list[Path]:
     return sorted(SRC.rglob("*.py"))
 
@@ -88,11 +98,20 @@ def test_allowed_write_calls_are_minimal() -> None:
             assert text.index(guard) < matches[0].start(), f"{rel}: guard after the call"
 
 
+def test_only_route_definitions_are_left_out_of_the_scan() -> None:
+    http = FORBIDDEN_PATTERNS["HTTP write method"]
+    route = '    @app.post("/api/runs", status_code=201)\n'
+    assert not http.search(_scanned("dashboard/app.py", route))
+    assert http.search(_scanned("dashboard/data.py", route))  # no other file
+    for call in ('    httpx.post("/api/x")', "    client.post(url)", "    x = app.post('/api/y')"):
+        assert http.search(_scanned("dashboard/app.py", call)), call
+
+
 def test_no_outreach_capabilities() -> None:
     violations: list[str] = []
     for path in _source_files():
         rel = path.relative_to(SRC).as_posix()
-        text = path.read_text(encoding="utf-8")
+        text = _scanned(rel, path.read_text(encoding="utf-8"))
         for label, pattern in FORBIDDEN_PATTERNS.items():
             if label == "HTTP write method" and rel in ALLOWED_WRITE_CALLS:
                 continue
