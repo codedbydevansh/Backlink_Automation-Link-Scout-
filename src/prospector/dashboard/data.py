@@ -262,6 +262,7 @@ def _article(a: SampleArticle) -> api.Article:
         url=a.url,
         title=a.title,
         published_at=a.published_at,
+        guest_sign=a.guest_sign,
         followed=a.dofollow_domains,
         not_followed=a.nofollow_domains,
         links=links,

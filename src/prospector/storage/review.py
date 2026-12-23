@@ -43,6 +43,8 @@ class ReviewItem:
         if p.manual_label is not None and p.needs_review:
             return f"you said {p.manual_label}, a new crawl says {p.auto_label}"
         if p.observed_ratio is None and p.stated_policy == "not_mentioned":
+            if not p.guest_articles:
+                return "no guest article found, and no written link policy"
             return "no usable link evidence found"
         if p.observed_ratio is None:
             return "stated policy only, too few links observed"

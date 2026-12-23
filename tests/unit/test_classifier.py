@@ -14,6 +14,7 @@ from prospector.classifier.observed import (
 from prospector.classifier.stated import StatedResult, stated_policy
 from prospector.config import ClassifierConfig
 from prospector.extractors.articles import ArticleData, OutboundLink, extract_article
+from prospector.extractors.guest_signs import GuestSign
 from prospector.extractors.guidelines import extract_guidelines
 from prospector.extractors.site import SiteExtraction
 from prospector.extractors.site_info import SiteInfo
@@ -86,6 +87,7 @@ def _article(*links: tuple[str, list[str], str], meta=False, header=False) -> Ar
         links=[OutboundLink(u, rel, "", zone) for u, rel, zone in links],
         meta_nofollow=meta,
         header_nofollow=header,
+        guest_sign=GuestSign.CATEGORY,
     )
 
 
@@ -241,6 +243,7 @@ def test_policy_fields() -> None:
         "observed_dofollow": 3,
         "observed_nofollow": 1,
         "observed_ratio": 0.75,
+        "guest_articles": 1,
         "raw_dofollow": 0,
         "raw_nofollow": 0,
         "final_label": FinalLabel.MIXED,

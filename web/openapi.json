@@ -2824,6 +2824,17 @@
       ],
       "title": "Published At"
      },
+     "guest_sign": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Guest Sign"
+     },
      "followed": {
       "type": "integer",
       "title": "Followed"
@@ -2845,6 +2856,7 @@
      "url",
      "title",
      "published_at",
+     "guest_sign",
      "followed",
      "not_followed",
      "links"

@@ -196,6 +196,8 @@ class LinkPolicy(Base):
     observed_dofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     observed_nofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     observed_ratio: Mapped[float | None] = mapped_column(Float)
+    # guest articles these links come from; other articles prove nothing
+    guest_articles: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # observed_* count each external domain once per article; raw_* count every link
     raw_dofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     raw_nofollow: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -253,6 +255,8 @@ class SampleArticle(Base):
     # every outbound link: [{"url", "rel": [...], "anchor", "zone"}]; zone lets the
     # classifier count only links in the article body
     links: Mapped[list[dict] | None] = mapped_column(JSON)
+    # why this counts as a guest article (extractors/guest_signs.py); NULL: it does not count
+    guest_sign: Mapped[str | None] = mapped_column(String(30))
 
     website: Mapped[Website] = relationship(back_populates="sample_articles")
 

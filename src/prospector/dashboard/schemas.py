@@ -61,6 +61,7 @@ class Article(BaseModel):
     url: str
     title: str | None
     published_at: datetime | None
+    guest_sign: str | None  # why it counts as a guest article; without one it does not count
     followed: int
     not_followed: int
     links: list[ArticleLink]  # only those that count: article body and author box

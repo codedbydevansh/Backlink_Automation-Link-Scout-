@@ -13,6 +13,8 @@ from bs4 import BeautifulSoup
 
 from prospector.crawler.html import absolute_links, origin, safe_urljoin, soup_of
 from prospector.domain_utils import is_same_site
+from prospector.extractors.guest_signs import is_guest_name, listing_sign
+from prospector.extractors.text import is_chrome, main_content
 
 # role -> (url pattern, anchor-text pattern)
 ROLE_PATTERNS: dict[str, tuple[re.Pattern, re.Pattern]] = {
@@ -152,16 +154,26 @@ def blog_first(urls: list[str]) -> list[str]:
     return sorted(urls, key=lambda u: not is_blog(u))
 
 
-def article_links_from_listing(html: str, base_url: str, domain: str) -> list[str]:
-    """Article links on a listing page, preferring links inside <article>/<h2>/<h3>."""
-    soup = soup_of(html)
-    preferred: list[str] = []
-    for container in soup.find_all(["article", "h2", "h3"]):
-        for url, _ in absolute_links(container, base_url):
-            if looks_like_article(url, domain) and url not in preferred:
-                preferred.append(url)
-    rest = [u for u, _ in absolute_links(soup, base_url) if looks_like_article(u, domain)]
-    return list(dict.fromkeys(preferred + rest))
+def listed_articles(html: str, base_url: str, domain: str) -> list[str]:
+    """The articles a listing page is about, without those in its sidebar, menu or footer:
+    "Recent posts" next to a list of guest posts are not guest posts."""
+    root = main_content(soup_of(html))
+
+    def own(tag) -> bool:
+        return not any(is_chrome(t) for t in (tag, *tag.parents) if t is not root and t.name)
+
+    def links(containers) -> list[str]:
+        found = [u for c in containers if own(c) for u, _ in absolute_links(c, base_url)]
+        return [u for u in dict.fromkeys(found) if looks_like_article(u, domain)]
+
+    titles = root.find_all(["article", "h1", "h2", "h3", "h4"])
+    return links(titles) or links(root.find_all(["li", "p", "div"], recursive=True))
+
+
+def guest_pages(html: str, base_url: str, domain: str) -> list[str]:
+    """Pages of guest authors or categories that a page links to (a list of contributors)."""
+    urls = (u for u, _ in absolute_links(soup_of(html), base_url) if is_same_site(u, domain))
+    return [u for u in dict.fromkeys(urls) if listing_sign(u)]
 
 
 # --------------------------------------------------------------- feeds / sitemaps
@@ -173,6 +185,14 @@ class FeedItem:
     title: str = ""
     published: datetime | None = None
     author: str = ""
+    categories: list[str] = field(default_factory=list)
+
+    @property
+    def by_guest(self) -> bool:
+        return is_guest_name(self.author) or any(
+            listing_sign(f"https://x/category/{re.sub(r'[^a-z0-9]+', '-', c.lower())}/")
+            for c in self.categories
+        )
 
 
 def _parse_date(value: str | None) -> datetime | None:
@@ -207,6 +227,7 @@ def parse_feed(xml: str | bytes) -> list[FeedItem]:
                     item.find("pubDate").get_text() if item.find("pubDate") else None
                 ),
                 author=creator.get_text(strip=True) if creator else "",
+                categories=[c.get_text(strip=True) for c in item.find_all("category")],
             )
         )
     for entry in soup.find_all("entry"):

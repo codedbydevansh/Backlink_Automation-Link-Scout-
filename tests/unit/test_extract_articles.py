@@ -29,7 +29,7 @@ def test_fixture_site_article() -> None:
         ("https://twitter.com/growthnotes", [], "nav"),
         ("https://moz.com/learn/seo", [], "body"),
         ("https://ahrefs.com/blog/", ["nofollow"], "body"),
-        ("https://guest-author-site.com/", [], "body"),
+        ("https://guest-author-site.com/", [], "bio"),
     ]
     assert art.counts() == (4, 3, 1)
     assert art.counts(BODY_ZONES) == (3, 2, 1)

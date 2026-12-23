@@ -64,6 +64,7 @@ class Classification:
             "observed_dofollow": self.observed.dofollow,
             "observed_nofollow": self.observed.nofollow,
             "observed_ratio": self.observed.ratio,
+            "guest_articles": self.observed.articles,
             "raw_dofollow": self.observed.raw_dofollow,
             "raw_nofollow": self.observed.raw_nofollow,
             "final_label": self.label,
@@ -91,7 +92,7 @@ def classify(
         return Classification(stated, observed, label, confidence, review, reason)
 
     if observed.ratio is None:
-        seen = f"{observed.total} observed link(s), too few to judge"
+        seen = f"{observed.total} link(s) in guest articles, too few to judge"
         if stated_label is None:
             return result(FinalLabel.UNKNOWN, CONF_NOTHING, f"no stated policy; {seen}")
         return result(

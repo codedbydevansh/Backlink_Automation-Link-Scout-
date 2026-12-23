@@ -279,7 +279,7 @@ def test_crawl_site_stores_extracted_data(engine) -> None:
             "https://twitter.com/growthnotes": ("nav", []),
             "https://moz.com/learn/seo": ("body", []),
             "https://ahrefs.com/blog/": ("body", ["nofollow"]),
-            "https://guest-author-site.com/": ("body", []),
+            "https://guest-author-site.com/": ("bio", []),
         }
 
         # 5 articles x (moz + guest-author followed, ahrefs nofollow) = 10/15 dofollow

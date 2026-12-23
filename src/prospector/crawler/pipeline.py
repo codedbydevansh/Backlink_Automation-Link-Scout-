@@ -4,8 +4,9 @@ Order of work (stops early when the site must be skipped):
 1. robots.txt + homepage (https, https://www., http);
 2. terms page: skip the site if it clearly forbids scraping / automated access;
 3. write-for-us / guidelines page (links, then a few common paths), contact, about;
-4. 3-5 recent guest/contributor articles: guest-author or guest-post listings, then the
-   RSS/Atom feed, then the sitemap, then article links on the homepage.
+4. 3-5 recent guest articles: guest-post categories and contributor pages first, then the
+   RSS/Atom feed, the sitemap and the homepage. An article counts only with a sign that a
+   guest wrote it (``extractors/guest_signs.py``).
 
 Outcome -> ``websites.status``: crawled / skipped (robots, terms, offsite redirect,
 crawl-delay, HTTP 401/403, non-public address) / failed (homepage gone or broken).
@@ -44,17 +45,18 @@ from prospector.crawler.fetcher import (
     RobotsDisallowedError,
     build_user_agent,
 )
-from prospector.crawler.html import origin, visible_text
+from prospector.crawler.html import origin, soup_of, visible_text
 from prospector.crawler.js_fallback import PlaywrightRenderer
 from prospector.crawler.netguard import guarded_transport
 from prospector.crawler.page_finder import (
     GUIDELINE_FALLBACK_PATHS,
     SiteLinks,
-    article_links_from_listing,
     blog_first,
     default_feed_url,
     default_sitemap_url,
     find_site_links,
+    guest_pages,
+    listed_articles,
     looks_like_article,
     parse_feed,
     parse_sitemap,
@@ -62,7 +64,8 @@ from prospector.crawler.page_finder import (
 from prospector.crawler.rate_limiter import DomainRateLimiter, RedisRateLimiter
 from prospector.crawler.robots import RobotsUnavailableError
 from prospector.crawler.terms import find_scraping_prohibition
-from prospector.extractors.articles import BODY_ZONES
+from prospector.extractors.articles import BODY_ZONES, extract_article
+from prospector.extractors.guest_signs import GuestSign, listing_sign, page_sign
 from prospector.extractors.site import SiteExtraction, extract_site
 from prospector.extractors.summariser import Summariser, make_summariser
 from prospector.storage.db import session_scope
@@ -73,6 +76,8 @@ log = structlog.get_logger(__name__)
 
 MAX_CONTACT_LENGTH = Contact.__table__.columns["value"].type.length
 REFUSED_STATUSES = {401, 403}  # the site does not want us: never retried
+ENOUGH_GUESTS = 3  # guest articles; with these, no further source is searched
+AUTHOR_SITEMAP = re.compile(r"author|contributor|categor", re.I)
 
 
 class TransientCrawlError(Exception):
@@ -215,50 +220,78 @@ class SiteCrawler:
     # ------------------------------------------------------------ articles
 
     async def _articles(self, res: SiteCrawlResult, home: FetchedPage, links: SiteLinks) -> None:
+        """Guest articles first: only they show what a guest author gets. Then recent articles
+        of any kind, because their page may still say that a guest wrote them."""
         want = self.config.crawl.sample_articles
-        candidates: list[str] = []
-        source = None
+        found: dict[str, GuestSign | None] = {}  # address -> why it is a guest article
+        source: str | None = None
 
-        def add(urls, src: str) -> None:
+        def add(urls, src: str, sign: GuestSign | None = None) -> None:
             nonlocal source
-            before = len(candidates)
             for u in urls:
-                if u not in candidates and looks_like_article(u, self.domain):
-                    candidates.append(u)
-            if len(candidates) > before and source is None:
-                source = src
+                if looks_like_article(u, self.domain) and (u not in found or not found[u]):
+                    found[u] = sign or found.get(u)
+                    source = source or src
 
-        for url in links.guest_listings[:2]:
-            if len(candidates) >= want:
-                break
-            page = await self._try(url, "listing")
-            if page is not None:
-                add(
-                    article_links_from_listing(page.text, page.final_url, self.domain),
-                    "guest-listing",
-                )
+        def enough() -> bool:
+            guests = sum(sign is not None for sign in found.values())
+            return guests >= min(ENOUGH_GUESTS, want) and len(found) >= want
 
-        if len(candidates) < want:
+        listings = list(links.guest_listings)
+        if (guide := res.pages.get("guidelines")) is not None:
+            listings += guest_pages(guide.text, guide.final_url, self.domain)
+        await self._guest_listings(listings, add, limit=3)
+
+        if not enough():
             for url in (links.feeds or [default_feed_url(home.final_url)])[:1]:
                 page = await self._try(url, "feed", html_only=False)
                 if page is not None and page.is_xml:
-                    add([item.url for item in parse_feed(page.content)], "feed")
+                    items = parse_feed(page.content)
+                    add([i.url for i in items if i.by_guest], "feed", GuestSign.BYLINE)
+                    add([i.url for i in items], "feed")
 
-        if len(candidates) < want:
+        if not enough():
             policy = await self.f.robots_policy(home.final_url)
             sitemap_urls = policy.sitemaps[:1] or [default_sitemap_url(home.final_url)]
             await self._from_sitemaps(sitemap_urls, add)
 
-        if len(candidates) < want:
+        if len(found) < want:
             add(blog_first(links.articles), "homepage")
 
         res.article_source = source
-        for url in candidates[: want * 2]:
-            if len(res.articles) >= want:
+        guests: list[FetchedPage] = []
+        others: list[FetchedPage] = []
+        order = sorted(found, key=lambda u: found[u] is None)  # stable: guests, then the rest
+        for url in order[: want * 2]:
+            if len(guests) >= want or (
+                len(guests) >= ENOUGH_GUESTS and len(guests) + len(others) >= want
+            ):
                 break
             page = await self._try(url, "article")
-            if page is not None:
-                res.articles.append(page)
+            if page is None:
+                continue
+            page.listed_as = found[url]
+            data = extract_article(
+                page.final_url, page.text, self.domain, page.headers, listed=page.listed_as
+            )
+            (guests if data.guest_sign else others).append(page)
+        res.articles = guests + others[: max(0, want - len(guests))]
+
+    async def _guest_listings(self, urls: list[str], add: Callable, *, limit: int) -> None:
+        """Lists of guest articles, and the pages of the contributors they lead to."""
+        queue = list(dict.fromkeys(urls))
+        for _ in range(limit):
+            if not queue:
+                return
+            page = await self._try(queue.pop(0), "listing")
+            if page is None:
+                continue
+            title = soup_of(page.text).find("h1")
+            sign = page_sign(page.final_url, title.get_text(" ", strip=True) if title else None)
+            listed = listed_articles(page.text, page.final_url, self.domain)
+            add(listed, "guest-listing", sign)
+            if not listed:
+                queue += guest_pages(page.text, page.final_url, self.domain)[:limit]
 
     async def _from_sitemaps(self, urls: list[str], add: Callable) -> None:
         for url in urls:
@@ -266,14 +299,23 @@ class SiteCrawler:
             if page is None or not page.is_xml:
                 continue
             sitemap = parse_sitemap(page.content)
-            if sitemap.children:
-                for child in sitemap.children[:2]:
-                    sub = await self._try(child, "sitemap", html_only=False)
-                    if sub is not None and sub.is_xml:
-                        add(blog_first([u for u, _ in parse_sitemap(sub.content).urls]), "sitemap")
-                        break
-            else:
-                add(blog_first([u for u, _ in sitemap.urls]), "sitemap")
+            if not sitemap.children:
+                pages = [u for u, _ in sitemap.urls]
+                await self._guest_listings([u for u in pages if listing_sign(u)], add, limit=2)
+                add(blog_first(pages), "sitemap")
+                continue
+            # authors and categories have sitemaps of their own: the way to guest authors
+            # that no menu links to
+            for child in [c for c in sitemap.children if AUTHOR_SITEMAP.search(c)][:2]:
+                sub = await self._try(child, "sitemap", html_only=False)
+                if sub is not None and sub.is_xml:
+                    pages = [u for u, _ in parse_sitemap(sub.content).urls if listing_sign(u)]
+                    await self._guest_listings(pages, add, limit=2)
+            for child in sitemap.children[:2]:
+                sub = await self._try(child, "sitemap", html_only=False)
+                if sub is not None and sub.is_xml:
+                    add(blog_first([u for u, _ in parse_sitemap(sub.content).urls]), "sitemap")
+                    break
 
     # -------------------------------------------------------------- helper
 
@@ -415,6 +457,7 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             dofollow_domains=dofollow_domains,
             nofollow_domains=nofollow_domains,
             links=[link.as_dict() for link in article.links],
+            guest_sign=article.guest_sign,
         )
     repos.sample_articles.prune(website_id, [a.url for a in ex.articles])
     if (c := ex.classification) is not None:

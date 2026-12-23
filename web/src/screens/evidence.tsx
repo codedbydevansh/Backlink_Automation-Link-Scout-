@@ -61,12 +61,13 @@ function ArticleItem({ article, startOpen }: { article: Article; startOpen: bool
         <ChevronRight size={13} aria-hidden className={cx("press shrink-0 text-text-3", open && "rotate-90")} />
         <span className={cx("wrap-any min-w-0 flex-1 text-text", !open && "line-clamp-2")}>{article.title || withoutScheme(article.url)}</span>
         <span className="shrink-0 pr-1 text-meta text-text-3">
-          {seen ? [article.followed && `${article.followed} followed`, article.not_followed && `${article.not_followed} nofollow`].filter(Boolean).join(", ") : "No outside links"}
+          {!article.guest_sign ? "Not counted: no guest author" : seen ? [article.followed && `${article.followed} followed`, article.not_followed && `${article.not_followed} nofollow`].filter(Boolean).join(", ") : "No outside links"}
         </span>
       </button>
       {open && (
         <div className="pb-3 pl-5">
           <p className="mb-2 text-meta text-text-3">
+            {article.guest_sign && <>Guest article ({article.guest_sign}) · </>}
             {article.published_at && <>{shortDate(article.published_at)} · </>}
             <ExternalLink url={article.url} />
           </p>
@@ -105,5 +106,5 @@ export function Articles({ site, open = false }: { site: SiteDetail; open?: bool
 
 export const linkSummary = (p: Policy) => {
   const seen = p.followed_sites + p.not_followed_sites;
-  return seen ? `${p.followed_sites} of ${count(seen, "linked site")} followed` : "No links to other sites";
+  return seen ? `${p.followed_sites} of ${count(seen, "linked site")} in guest articles followed` : "No links in guest articles";
 };

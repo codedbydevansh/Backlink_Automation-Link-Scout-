@@ -126,6 +126,7 @@ def _policy(rng: random.Random) -> dict:
         "observed_dofollow": follow,
         "observed_nofollow": total - follow,
         "observed_ratio": follow / total if seen else None,
+        "guest_articles": 3 if total else 0,
         "raw_dofollow": follow * 2,
         "raw_nofollow": (total - follow) * 2,
         "final_label": label,
@@ -162,6 +163,7 @@ def _articles(rng: random.Random, wid: int, domain: str, policy: dict) -> list[d
                 "dofollow_domains": follow,
                 "nofollow_domains": len(mine) - follow,
                 "links": mine,
+                "guest_sign": "guest category",
             }
         )
     return out

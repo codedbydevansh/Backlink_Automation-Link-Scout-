@@ -464,6 +464,8 @@ export interface components {
             title: string | null;
             /** Published At */
             published_at: string | null;
+            /** Guest Sign */
+            guest_sign: string | null;
             /** Followed */
             followed: number;
             /** Not Followed */

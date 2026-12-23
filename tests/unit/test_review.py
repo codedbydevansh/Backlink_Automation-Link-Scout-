@@ -70,7 +70,7 @@ def test_queue_membership_and_order(queue_db: Repos) -> None:
     assert [i.why() for i in items] == [
         "stated dofollow disagrees with observed mixed",
         "stated dofollow disagrees with observed nofollow",
-        "no usable link evidence found",
+        "no guest article found, and no written link policy",
         "stated policy only, too few links observed",
     ]
 

@@ -34,6 +34,7 @@ from prospector.crawler.robots import (
     RobotsUnavailableError,
 )
 from prospector.domain_utils import is_same_site, try_normalise_domain
+from prospector.extractors.guest_signs import GuestSign
 from prospector.http_utils import parse_retry_after
 
 ROBOTS_TOKEN = "ProspectorBot"
@@ -66,6 +67,7 @@ class FetchedPage:
     rendered_js: bool = False
     truncated: bool = False
     offsite_redirect: str | None = None
+    listed_as: GuestSign | None = None  # an article found on a list of guest articles
 
     @property
     def ok(self) -> bool:

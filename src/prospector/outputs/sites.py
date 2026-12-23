@@ -235,13 +235,17 @@ def explain_label(p: LinkPolicy) -> str:
         if p.needs_review:
             return f"{who}. A new crawl suggests {p.auto_label} instead."
         return f"{who}."
+    if p.observed_ratio is None and not p.guest_articles:
+        if p.stated_policy == "not_mentioned":
+            return "The site states no link policy, and no guest article was found to check."
+        return f"The site says {p.stated_policy}, but no guest article was found to confirm it."
     if p.observed_ratio is None:
         few = f"only {seen} link{'s' if seen != 1 else ''} to other sites" if seen else (
             "no links to other sites"
         )  # fmt: skip
         if p.stated_policy == "not_mentioned":
-            return f"The site states no link policy, and its articles have {few}."
-        return f"The site says {p.stated_policy}, but its articles have {few} to confirm it."
+            return f"The site states no link policy, and its guest articles have {few}."
+        return f"The site says {p.stated_policy}, but its guest articles have {few} to confirm it."
     if p.stated_policy == "not_mentioned":
         return f"{links}. The site itself states no link policy."
     same = {"sponsored": "nofollow", "ugc": "nofollow"}.get(p.stated_policy, p.stated_policy)

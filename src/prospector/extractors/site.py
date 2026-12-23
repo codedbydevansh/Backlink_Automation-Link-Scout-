@@ -56,6 +56,7 @@ def extract_site(
     contacts = extract_contacts(domain, contact_pages)
 
     extracted = [
-        extract_article(page.final_url, page.text, domain, page.headers) for page in articles
+        extract_article(page.final_url, page.text, domain, page.headers, listed=page.listed_as)
+        for page in articles
     ]
     return SiteExtraction(info, guidelines, contacts, extracted)

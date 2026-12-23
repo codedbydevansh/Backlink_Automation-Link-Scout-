@@ -124,7 +124,7 @@ export function SitePanel({ id, onClose, focusOnOpen }: { id: number; onClose: (
             {site.policy && (
               <Part title="Evidence">
                 <PolicySentence policy={site.policy} />
-                <p className="mt-4 mb-1 text-text-3">Sampled articles: {linkSummary(site.policy).toLowerCase()}</p>
+                <p className="mt-4 mb-1 text-text-3">{linkSummary(site.policy)}</p>
                 <Articles site={site} />
               </Part>
             )}

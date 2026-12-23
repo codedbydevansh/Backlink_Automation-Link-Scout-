@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup, Tag
 
 from prospector.crawler.html import safe_urljoin, soup_of
 from prospector.domain_utils import try_normalise_domain
+from prospector.extractors.guest_signs import GuestSign, guest_sign
 from prospector.extractors.text import (
     is_chrome,
     json_ld,
@@ -61,7 +62,10 @@ _ZONE_HINTS = [
     ("social", _hint(r"share|sharing|social|sharedaddy|addtoany|sociable")),
     (
         "bio",
-        _hint(r"author[-_]?(bio|box|info|description|card)|about[-_]the[-_]author|byline-bio|bio"),
+        _hint(
+            r"author[-_]?(bio|box|info|description|card|about|profile|details|block)"
+            r"|about[-_](the[-_])?author|byline-bio|bio|saboxplugin-wrap|abh_box"
+        ),
     ),
     (
         "sidebar",
@@ -76,6 +80,21 @@ _SOCIAL_HOSTS = re.compile(
     r"reddit\.com|whatsapp\.com|t\.me|telegram\.me|tiktok\.com|threads\.net)$",
     re.I,
 )
+# "About the author" above a paragraph, for sites that do not mark the bio in their HTML
+_BIO_HEADING = re.compile(
+    r"^\W*(about (the |our )?(guest )?(author|writer|contributor|blogger)"
+    r"|(guest )?(author|writer|contributor)(['’]?s)?( bio(graphy)?| info| profile)|bio)\W*$",
+    re.I,
+)
+_BIO_START = re.compile(r"^\W*(about the (guest )?author|author bio|guest author)\b", re.I)
+# "Jane Doe is a content writer at ..." as one of the last paragraphs
+_AUTHOR_LINE = re.compile(
+    r"^\W*(?:[A-Z][\w.'’-]+\s+){1,4}(?:is|works|writes|serves|leads|runs|has been)\b.{0,250}?\b"
+    r"(?i:founder|co-?founder|ceo|cto|cmo|writer|blogger|author|market(?:er|ing)|editor|manager|"
+    r"specialist|consultant|freelanc\w*|strategist|expert|developer|engineer|director|head|analyst|"
+    r"enthusiast|professional|seo|content|student|coach|designer|owner)\b"
+)
+_HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _ROOT_TAGS = ("body", "html", "[document]")
 _DATE_IN_URL = re.compile(r"/(20\d\d|19\d\d)/(0?[1-9]|1[0-2])(?:/(0?[1-9]|[12]\d|3[01]))?/")
 _TITLE_SEP = re.compile(r"\s+[|–—·•»]\s+|\s+-\s+")
@@ -104,6 +123,7 @@ class ArticleData:
     links: list[OutboundLink] = field(default_factory=list)
     meta_nofollow: bool = False  # <meta name="robots" content="nofollow">
     header_nofollow: bool = False  # X-Robots-Tag: nofollow
+    guest_sign: GuestSign | None = None  # why this counts as a guest article; None = it does not
 
     @property
     def page_nofollow(self) -> bool:
@@ -205,7 +225,29 @@ def _hints(tag: Tag) -> str:
     return " ".join([*classes, tag.get("id") or ""])
 
 
-def link_zone(a: Tag, body: Tag | None) -> str:
+def _bio_blocks(soup: BeautifulSoup, body: Tag | None) -> set[int]:
+    """Author bios that only their heading or their wording gives away (ids of the tags)."""
+    blocks: set[int] = set()
+    for tag in soup.find_all([*_HEADINGS, "strong", "b", "p"]):
+        text = tag.get_text(" ", strip=True)
+        if len(text) > 60 or not _BIO_HEADING.match(text):
+            continue
+        if any(is_chrome(t) for t in tag.parents if t.name not in _ROOT_TAGS):
+            continue  # the owner of the blog, in the sidebar
+        start = tag if tag.name in _HEADINGS or tag.name == "p" else tag.parent
+        for sibling in list(start.find_next_siblings(limit=3)):
+            if sibling.name in _HEADINGS:
+                break
+            blocks.add(id(sibling))
+    paragraphs = [p for p in (body or soup).find_all("p") if p.get_text(strip=True)]
+    for p in paragraphs[-4:]:
+        text = p.get_text(" ", strip=True)
+        if _AUTHOR_LINE.match(text) or _BIO_START.match(text):
+            blocks.add(id(p))
+    return blocks
+
+
+def link_zone(a: Tag, body: Tag | None, bios: frozenset[int] | set[int] = frozenset()) -> str:
     """Innermost recognisable zone of a link; "body" if inside the article body."""
     in_body = False
     for parent in a.parents:
@@ -214,6 +256,8 @@ def link_zone(a: Tag, body: Tag | None) -> str:
             break
         if not isinstance(parent, Tag) or parent.name in ("html", "[document]"):
             continue
+        if id(parent) in bios:
+            return "bio"
         if zone := _ZONE_BY_TAG.get(parent.name):
             return zone
         if zone := _ZONE_BY_ROLE.get((parent.get("role") or "").lower()):
@@ -258,6 +302,7 @@ def _densest_text_block(soup: BeautifulSoup) -> Tag | None:
 def outbound_links(soup: BeautifulSoup, page_url: str, domain: str) -> list[OutboundLink]:
     """Every link to another registered domain, with rel and zone."""
     body = _find_body(soup)
+    bios = _bio_blocks(soup, body)
     base_tag = soup.find("base", href=True)
     base = safe_urljoin(page_url, base_tag["href"]) or page_url if base_tag else page_url
     out: list[OutboundLink] = []
@@ -274,9 +319,9 @@ def outbound_links(soup: BeautifulSoup, page_url: str, domain: str) -> list[Outb
             continue
         rel = a.get("rel") or []
         rel = sorted({r.lower() for r in (rel.split() if isinstance(rel, str) else rel)})
-        zone = link_zone(a, body)
+        zone = link_zone(a, body, bios)
         if zone in BODY_ZONES and _SOCIAL_HOSTS.search(parts.netloc.lower().split(":")[0]):
-            zone = "social" if zone == "body" else zone
+            zone = "social"
         out.append(OutboundLink(url, rel, " ".join(a.get_text(" ").split())[:200], zone))
         if len(out) >= MAX_LINKS:
             break
@@ -298,16 +343,25 @@ def _header_nofollow(headers: dict[str, str]) -> bool:
 
 
 def extract_article(
-    url: str, html: str, domain: str, headers: dict[str, str] | None = None
+    url: str,
+    html: str,
+    domain: str,
+    headers: dict[str, str] | None = None,
+    *,
+    listed: GuestSign | None = None,
 ) -> ArticleData:
+    """``listed``: the article was found on a list of guest posts or of a guest author."""
     soup = soup_of(html)
     body = _find_body(soup)
     metas = soup.find_all("meta", attrs={"name": re.compile(r"^(robots|googlebot)$", re.I)})
+    links = outbound_links(soup, url, domain)
+    bio_links = sum(link.zone == "bio" for link in links)
     return ArticleData(
         url=url,
         title=article_title(soup, body),
         published_at=published_date(soup, url),
-        links=outbound_links(soup, url, domain),
+        links=links,
+        guest_sign=guest_sign(soup, body, bio_links=bio_links, listed=listed),
         meta_nofollow=any(_robots_nofollow(m.get("content")) for m in metas),
         header_nofollow=_header_nofollow(headers or {}),
     )

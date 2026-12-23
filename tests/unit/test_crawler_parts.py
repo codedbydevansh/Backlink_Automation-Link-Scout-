@@ -10,9 +10,9 @@ import pytest
 from prospector.crawler.fetcher import build_user_agent
 from prospector.crawler.js_fallback import looks_js_rendered
 from prospector.crawler.page_finder import (
-    article_links_from_listing,
     blog_first,
     find_site_links,
+    listed_articles,
     looks_like_article,
     parse_feed,
     parse_sitemap,
@@ -235,7 +235,7 @@ def test_looks_like_article(url: str, expected: bool) -> None:
 
 
 def test_listing_links() -> None:
-    urls = article_links_from_listing(
+    urls = listed_articles(
         read("category-guest-posts.html"), f"{BASE}/category/guest-posts/", DOMAIN
     )
     assert urls == [
@@ -309,3 +309,23 @@ def test_product_pages_are_not_articles() -> None:
 def test_blog_posts_are_sampled_first() -> None:
     urls = ["/our-long-company-page/", "/2026/05/a-dated-post/", "/blog/a-real-post/"]
     assert blog_first(urls) == [urls[1], urls[2], urls[0]]
+
+
+def test_a_listing_page_does_not_vouch_for_the_articles_in_its_sidebar() -> None:
+    page = """<nav><a href="/our-own-company-news/">News</a></nav><main>
+    <h2><a href="/a-real-guest-article/">Guest one</a></h2>
+    <div class="sidebar"><h3><a href="/recent-staff-article-here/">Recent</a></h3></div></main>
+    <aside><h3><a href="/popular-staff-article-here/">Popular</a></h3></aside>"""
+    url = "https://site.com/category/guest-posts/"
+    assert listed_articles(page, url, "site.com") == ["https://site.com/a-real-guest-article/"]
+
+
+def test_feed_items_of_guests_are_recognised() -> None:
+    items = parse_feed(
+        """<rss><channel>
+        <item><link>https://s.com/a/</link><category>Guest Post</category></item>
+        <item><link>https://s.com/b/</link><creator>Guest Author</creator></item>
+        <item><link>https://s.com/c/</link><creator>Tom</creator><category>SEO</category></item>
+        </channel></rss>"""
+    )
+    assert {i.url[-2]: i.by_guest for i in items} == {"a": True, "b": True, "c": False}
