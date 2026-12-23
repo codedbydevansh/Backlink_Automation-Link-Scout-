@@ -175,7 +175,7 @@ function Log({ run }: { run: Run }) {
                 {virtual.getVirtualItems().map((item) => {
                   const line = lines[item.index] as LogLine;
                   return (
-                    <div key={item.key} ref={virtual.measureElement} data-index={item.index} style={{ transform: `translateY(${item.start}px)` }} className="absolute inset-x-0 top-0 grid grid-cols-[84px_1fr] gap-x-3 py-0.5 sm:grid-cols-[84px_200px_1fr]">
+                    <div key={item.key} ref={virtual.measureElement} data-index={item.index} style={{ transform: `translateY(${item.start}px)` }} className="absolute inset-x-0 top-0 grid grid-cols-[84px_1fr] gap-x-3 py-0.5 sm:grid-cols-[84px_250px_1fr]">
                       <time dateTime={line.at} className="text-text-3">{clockTime(line.at)}</time>
                       <span className="truncate text-text-2 max-sm:col-start-2" title={line.site ?? undefined}>{line.site}</span>
                       <span className="wrap-any min-w-0 text-text-2 max-sm:col-start-2">

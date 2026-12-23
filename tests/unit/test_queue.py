@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 
 import pytest
 from rq.job import Job, JobStatus
+from rq.scheduler import RQScheduler
 
 from prospector.config import AppConfig, CrawlConfig, QueueConfig
 from prospector.queue import workers
@@ -37,7 +39,7 @@ from prospector.queue.runner import (
 )
 from prospector.queue.workers import drain, make_worker, next_scheduled_in
 from prospector.storage.db import make_session_factory, session_scope
-from prospector.storage.models import RunStatus
+from prospector.storage.models import RunStatus, utcnow
 from prospector.storage.repositories import Repos
 
 DOMAINS = ["alpha.com", "bad.co.in", "gamma-site.org"]
@@ -423,3 +425,19 @@ def test_retry_failed_with_empty_dlq(factory, conn, wc) -> None:
 
 def test_queues_are_ordered_by_priority(conn) -> None:
     assert [q.name for q in get_queues(conn)] == [HIGH, DEFAULT, LOW]
+
+
+def test_another_worker_soon_takes_over_the_retries(conn) -> None:
+    """RQ lets one worker start the due retries. When it is killed, the next one steps in."""
+    first, second = make_worker(conn, simple=True), make_worker(conn, simple=True)
+    assert second.maintenance_interval <= 60
+    for w in (first, second):
+        w.scheduler = RQScheduler(w.queues, connection=conn, interval=1)
+        w.scheduler.start = lambda: None  # only who holds the lock matters here
+    assert first.scheduler.acquire_locks() and not second.scheduler.acquire_locks()
+    for name in first.scheduler._queue_names:  # what Redis does a minute after the kill
+        conn.delete(RQScheduler.get_locking_key(name))
+    second.last_cleaned_at = utcnow() - timedelta(seconds=61)
+    assert second.should_run_maintenance_tasks
+    second.run_maintenance_tasks()
+    assert second.scheduler.acquired_locks

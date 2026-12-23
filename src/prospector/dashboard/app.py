@@ -5,6 +5,7 @@ message, submits a form or ignores robots.txt; ``test_dashboard_api`` keeps it t
 """
 
 import os
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -139,6 +140,7 @@ def create_app(
     def login(body: api.LoginIn, response: Response) -> api.Session:
         token = sessions.login(body.password)
         if token is None:
+            time.sleep(1)  # makes guessing slow
             raise HTTPException(401, "That password is not right.")
         response.set_cookie(
             COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="strict"

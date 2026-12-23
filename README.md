@@ -58,7 +58,7 @@ Before the first `docker compose up`, create a file called `.env` next to `docke
 
 ```ini
 DATABASE_URL=postgresql+psycopg://prospector:prospector@localhost:55432/prospector
-REDIS_URL=redis://localhost:56379/0
+REDIS_URL=redis://localhost:16379/0
 USER_AGENT_CONTACT_EMAIL=
 DATAFORSEO_LOGIN=
 DATAFORSEO_PASSWORD=
@@ -87,7 +87,7 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 | Variable | Required | What it is |
 |---|---|---|
 | `DATABASE_URL` | yes | `postgresql+psycopg://prospector:prospector@localhost:55432/prospector` for the Docker database. Change the port with `POSTGRES_PORT` (and `REDIS_PORT`) |
-| `REDIS_URL` | yes | `redis://localhost:56379/0` (the port `docker-compose.yml` opens) |
+| `REDIS_URL` | yes | `redis://localhost:16379/0` (the port `docker-compose.yml` opens) |
 | `USER_AGENT_CONTACT_EMAIL` | to crawl | Put in the User-Agent (`ProspectorBot/1.0 (+contact: you@…)`) so site owners can reach you. Crawling refuses to start without it. |
 | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | for `discover` | API login and API password from [app.dataforseo.com/api-access](https://app.dataforseo.com/api-access). The API password is generated for you; it is not your account password. Needed when `search.provider: dataforseo`. |
 | `SERPAPI_KEY` | for `discover` | Instead of the above, when `search.provider: serpapi`. From [serpapi.com/manage-api-key](https://serpapi.com/manage-api-key). |
@@ -394,12 +394,13 @@ runs and CI.
 | `DataForSEO: no searches possible` | The balance is empty, or your own cost limit in the DataForSEO panel is reached. |
 | Many sites `skipped` | Read `skip_reason`: robots.txt, terms, 401/403 or Crawl-delay. This is intended behaviour. |
 | Pages look empty / labels `unknown` on JS-heavy sites | Install the `browser` extra (or use the Playwright image) so JS-only pages are rendered. |
-| Sites stuck in a run after a crash | `prospector run --resume`. Without it the workers recover them by themselves within about 10 minutes. |
+| Sites stuck in a run after a crash | `prospector run --resume`. Without it the workers recover them by themselves within a few minutes. |
 | `No worker is running` | `docker compose up -d worker`, then `docker compose logs worker`. |
 | `failed` sites | `prospector retry-failed`; `crawl_log` has each error. |
 | Wrong label | `prospector review --domain site.com --set nofollow --note "…"`. Reviews survive re-crawls. |
 | `Workers do not run on Windows` | Intended: they need Linux. Use `docker compose up -d worker`; every other command works on Windows. |
 | `port is already allocated` | Set another `POSTGRES_PORT` / `REDIS_PORT` / `DASHBOARD_PORT` in `.env`, and the same port in `DATABASE_URL` / `REDIS_URL`. |
+| Windows: `ports are not available` / `forbidden by its access permissions` | Windows has reserved that port (`netsh interface ipv4 show excludedportrange protocol=tcp` lists them; it changes after a restart). Pick a number below 49152, as above. |
 | Want readable logs | `LOG_FORMAT=console` in `.env`. |
 | `export --sheet` refuses | It never writes the first tab: set `leads_worksheet` to another tab name. |
 

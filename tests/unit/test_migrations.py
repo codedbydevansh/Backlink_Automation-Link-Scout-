@@ -1,7 +1,10 @@
 """The Alembic migration must build exactly the schema the models describe."""
 
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import inspect
@@ -81,3 +84,16 @@ def test_init_db_without_database_url_fails_clearly() -> None:
     result = CliRunner().invoke(app, ["init-db"])
     assert result.exit_code == 2
     assert "database_url" in result.output
+
+
+def test_two_upgrades_at_the_same_moment(database_url: str) -> None:
+    """init-db and the dashboard both upgrade when they start."""
+    if database_url.startswith("sqlite"):
+        pytest.skip("needs a real PostgreSQL (TEST_DATABASE_URL)")
+    code = "import sys; from prospector.storage.migrate import upgrade; upgrade(sys.argv[1])"
+    started = [
+        subprocess.Popen([sys.executable, "-c", code, database_url], stderr=subprocess.PIPE)
+        for _ in range(4)
+    ]
+    problems = [p.communicate(timeout=60)[1].decode()[-600:] for p in started]
+    assert [p.returncode for p in started] == [0, 0, 0, 0], problems

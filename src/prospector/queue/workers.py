@@ -29,13 +29,19 @@ IS_WINDOWS = os.name == "nt"
 WORKER_TTL = 45  # RQ waits 15 s less than this for a job before it reports in again
 
 
+# One worker also starts the retries that are due. If that one is killed, another takes over at
+# its next maintenance; RQ's default of 10 minutes would leave retries waiting that long.
+MAINTENANCE_EVERY = 60
+
+
 def make_worker(conn: Redis, *, simple: bool | None = None) -> Worker:
     simple = IS_WINDOWS if simple is None else simple
     cls = SimpleWorker if simple else Worker
     # signs of life at least every 30 s, also while idle: a silent worker shows after 60 s
     worker = cls(
-        get_queues(conn), connection=conn, worker_ttl=WORKER_TTL, job_monitoring_interval=15
-    )
+        get_queues(conn), connection=conn, worker_ttl=WORKER_TTL, job_monitoring_interval=15,
+        maintenance_interval=MAINTENANCE_EVERY,
+    )  # fmt: skip
     if IS_WINDOWS:
         worker.death_penalty_class = TimerDeathPenalty
     return worker

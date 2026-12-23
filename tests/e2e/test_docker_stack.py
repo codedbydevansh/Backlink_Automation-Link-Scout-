@@ -23,7 +23,10 @@ from tests.e2e.fake_sites import EXPECTED, host_map
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.docker
-DASHBOARD = "http://127.0.0.1:8799"  # published by docker-compose.test.yml
+# another port also means another project, so that the tests can run side by side
+PORT = os.environ.get("WAYPOST_TEST_PORT", "8799")
+PROJECT = "prospector-test" if PORT == "8799" else f"prospector-test-{PORT}"
+DASHBOARD = f"http://127.0.0.1:{PORT}"
 
 GAPS = """
 SELECT coalesce(min(gap), 999) FROM (
@@ -37,7 +40,7 @@ SELECT coalesce(min(gap), 999) FROM (
 
 def compose(*args: str, check: bool = True) -> str:
     env = {**os.environ, "PROSPECTOR_TEST_HOSTS": host_map("sites:8080")}
-    cmd = ["docker", "compose", "-f", "docker-compose.test.yml", *args]
+    cmd = ["docker", "compose", "-p", PROJECT, "-f", "docker-compose.test.yml", *args]
     done = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
     if check and done.returncode:
         raise AssertionError(f"{' '.join(args)}\n{done.stdout}\n{done.stderr}")
@@ -55,12 +58,14 @@ def sql(query: str) -> str:
 @pytest.fixture
 def stack():
     compose("down", "-v", "-t", "1")
-    compose("up", "-d", "--scale", "worker=3")
-    cli("init-db")
-    # seeds only: no search provider is involved
-    compose("exec", "-T", "app", "python", "-c", _LOAD_SEEDS)
-    yield
-    compose("down", "-v", "-t", "1")
+    try:
+        compose("up", "-d", "--scale", "worker=3")
+        cli("init-db")
+        # seeds only: no search provider is involved
+        compose("exec", "-T", "app", "python", "-c", _LOAD_SEEDS)
+        yield
+    finally:
+        compose("down", "-v", "-t", "1")
 
 
 def api(path: str, body: dict | None = None) -> dict:
@@ -83,6 +88,8 @@ def wait_for(what: str, check, seconds: float):
 
 @pytest.mark.skipif(not (ROOT / "web" / "node_modules").is_dir(), reason="npm ci in web/ first")
 def test_start_pause_resume_stop_in_the_browser(stack) -> None:
+    searches = "SELECT count(*) FROM search_queries"
+    before = sql(searches)  # loading the seeds asks a stand-in that finds nothing
     npx = shutil.which("npx")
     cmd = [npx, "playwright", "test", "--project=stack"]
     env = {**os.environ, "WAYPOST_STACK_URL": DASHBOARD}
@@ -91,7 +98,7 @@ def test_start_pause_resume_stop_in_the_browser(stack) -> None:
     )
     print(done.stdout[-3000:])
     assert done.returncode == 0, done.stdout[-6000:]
-    assert sql("SELECT count(*) FROM search_queries") == "0"  # not one search
+    assert sql(searches) == before  # not one search
     # the CLI reports the same numbers as the page
     shown, stats = api("/api/overview"), cli("stats")
     stored = shown["pipeline"]["stored"]

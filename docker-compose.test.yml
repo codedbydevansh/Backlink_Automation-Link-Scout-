@@ -46,7 +46,7 @@ services:
     environment:
       <<: *environment
       DASHBOARD_PUBLISHED_LOCALLY: "true"
-    ports: ["127.0.0.1:8799:8700"]
+    ports: ["127.0.0.1:${WAYPOST_TEST_PORT:-8799}:8700"]
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
