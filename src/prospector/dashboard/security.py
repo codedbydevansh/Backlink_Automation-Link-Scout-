@@ -15,9 +15,10 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import secrets
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from urllib.parse import urlsplit
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -27,6 +28,7 @@ from prospector.config import ConfigError
 CLIENT_HEADER = "x-waypost"
 COOKIE = "waypost_session"
 SESSION_SECONDS = 7 * 24 * 3600
+MAX_SESSIONS = 100
 SAFE_METHODS = {"GET", "HEAD"}
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 OPEN_PATHS = {"/api/login", "/api/session"}
@@ -63,33 +65,67 @@ def check_address(host: str, *, password: str | None, published_locally: bool) -
 
 
 class Sessions:
-    """Signed session cookies. A new secret per process: a restart logs everybody out."""
+    """Who is signed in. Kept here and not only in the cookie, so that signing out ends the
+    session everywhere. A restart signs everybody out."""
 
-    def __init__(self, password: str | None) -> None:
+    def __init__(self, password: str | None, clock: Callable[[], float] = time.time) -> None:
         self.password = password
-        self._secret = secrets.token_bytes(32)
+        self._clock = clock
+        self._open: dict[str, float] = {}  # hash of the cookie -> end
 
     @property
     def required(self) -> bool:
         return bool(self.password)
 
-    def _sign(self, expires: str) -> str:
-        return hmac.new(self._secret, expires.encode(), hashlib.sha256).hexdigest()
+    @staticmethod
+    def _key(cookie: str) -> str:
+        return hashlib.sha256(cookie.encode()).hexdigest()
 
     def login(self, password: str) -> str | None:
         given, real = password.encode(), (self.password or "").encode()
         if not real or not hmac.compare_digest(given, real):
             return None
-        expires = str(int(time.time()) + SESSION_SECONDS)
-        return f"{expires}.{self._sign(expires)}"
+        now = self._clock()
+        self._open = {k: end for k, end in self._open.items() if end > now}
+        if len(self._open) >= MAX_SESSIONS:
+            del self._open[min(self._open, key=self._open.__getitem__)]
+        cookie = secrets.token_urlsafe(32)
+        self._open[self._key(cookie)] = now + SESSION_SECONDS
+        return cookie
+
+    def logout(self, cookie: str | None) -> None:
+        self._open.pop(self._key(cookie or ""), None)
 
     def valid(self, cookie: str | None) -> bool:
         if not self.required:
             return True
-        expires, _, signature = (cookie or "").partition(".")
-        if not expires.isdigit() or int(expires) < time.time():
-            return False
-        return hmac.compare_digest(signature, self._sign(expires))
+        return self._open.get(self._key(cookie or ""), 0) > self._clock()
+
+
+class LoginLimit:
+    """Slows down guessing: after 5 wrong passwords each further one doubles the wait, up to a
+    minute. For everybody together: behind Docker all visitors have the same address."""
+
+    FREE = 5
+    LONGEST = 60
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._wrong = 0
+        self._until = 0.0
+
+    def wait(self) -> int:
+        """Seconds until the next try is allowed."""
+        return max(0, math.ceil(self._until - self._clock()))
+
+    def failed(self) -> None:
+        self._wrong += 1
+        if self._wrong >= self.FREE:
+            pause = min(self.LONGEST, 2 ** (self._wrong - self.FREE))
+            self._until = self._clock() + pause
+
+    def succeeded(self) -> None:
+        self._wrong, self._until = 0, 0.0
 
 
 def _host_name(value: str) -> str:

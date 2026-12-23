@@ -6,6 +6,7 @@ import asyncio
 import csv
 import io
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from prospector.config import AppConfig, AppContext, ConfigError, CrawlConfig, QueueConfig, Settings
+from prospector.dashboard import security
 from prospector.dashboard.app import create_app
 from prospector.dashboard.openapi import schema
 from prospector.dashboard.security import check_address
@@ -640,3 +642,71 @@ def test_demo_data_lives_in_its_own_database(tmp_path) -> None:
             domains = list(s.execute(select(Website.domain)).scalars())
         engine.dispose()
         assert len(domains) == expected and all(d.endswith(".example") for d in domains)
+
+
+# ----------------------------------------------------------------- SEC-08, SEC-12
+
+
+PASSWORD = "a-test-password"
+
+
+def test_guessing_is_slowed_down_and_blocks_nobody_else(make_client, monkeypatch) -> None:
+    from prospector.dashboard import app as dashboard
+
+    clock = [1000.0]
+    monkeypatch.setattr(
+        dashboard, "LoginLimit", lambda: security.LoginLimit(clock=lambda: clock[0])
+    )
+    client = make_client(dashboard_password=PASSWORD)
+
+    def attempt(password: str) -> int:
+        return client.post("/api/login", json={"password": password}).status_code
+
+    started = time.monotonic()
+    assert [attempt(f"guess-{n}") for n in range(6)] == [401] * 5 + [429]
+    assert time.monotonic() - started < 2  # nobody waits inside the server
+    assert attempt(PASSWORD) == 429  # not even the right one, or guessing would go on
+    clock[0] += 1.1
+    assert attempt("guess") == 401
+    refused = client.post("/api/login", json={"password": "x"})
+    assert refused.headers["retry-after"] == "2" and "wait 2 seconds" in refused.json()["detail"]
+    for _ in range(20):  # the wait doubles, but the owner can always come back after a minute
+        clock[0] += 61
+        assert attempt("guess") == 401
+    clock[0] += 61
+    assert attempt(PASSWORD) == 200
+    assert attempt("typo") == 401 and attempt(PASSWORD) == 200  # counting starts again
+
+
+def test_signing_out_ends_the_session_everywhere(make_client) -> None:
+    client = make_client(dashboard_password=PASSWORD)
+    client.post("/api/login", json={"password": PASSWORD})
+    stolen = client.cookies["waypost_session"]
+    other = make_client(dashboard_password=PASSWORD)
+    assert client.get("/api/overview").status_code == 200
+    client.post("/api/logout")
+    client.cookies.set("waypost_session", stolen)
+    assert client.get("/api/overview").status_code == 401
+    assert other.get("/api/overview").status_code == 401
+
+
+def test_sessions_end_and_cannot_pile_up() -> None:
+    clock = [1000.0]
+    sessions = security.Sessions("pw", clock=lambda: clock[0])
+    first = sessions.login("pw")
+    later = [sessions.login("pw") for _ in range(security.MAX_SESSIONS)]
+    assert not sessions.valid(first) and all(sessions.valid(c) for c in later)
+    clock[0] += security.SESSION_SECONDS + 1
+    assert not any(sessions.valid(c) for c in later)
+    for nonsense in (None, "", "x", "9999999999.abc"):
+        assert not sessions.valid(nonsense)
+        sessions.logout(nonsense)
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_the_cookie_is_for_https_only_where_https_is_used(make_client, scheme) -> None:
+    client = make_client(dashboard_password=PASSWORD)
+    headers = {"origin": f"{scheme}://localhost:8700"}
+    cookie = client.post("/api/login", json={"password": PASSWORD}, headers=headers)
+    assert cookie.status_code == 200
+    assert ("secure" in cookie.headers["set-cookie"].lower()) == (scheme == "https")

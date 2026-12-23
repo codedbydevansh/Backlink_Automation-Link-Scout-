@@ -5,7 +5,6 @@ message, submits a form or ignores robots.txt; ``test_dashboard_api`` keeps it t
 """
 
 import os
-import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,7 +24,7 @@ from prospector.config import AppConfig, AppContext, ConfigError
 from prospector.dashboard import data
 from prospector.dashboard import schemas as api
 from prospector.dashboard.live import Live
-from prospector.dashboard.security import COOKIE, SESSION_SECONDS, Guard, Sessions
+from prospector.dashboard.security import COOKIE, SESSION_SECONDS, Guard, LoginLimit, Sessions
 from prospector.discovery.blocklist import Blocklist
 from prospector.discovery.seeds import parse_seed_csv
 from prospector.domain_utils import try_normalise_domain
@@ -65,6 +64,7 @@ def create_app(
     settings = ctx.settings
     password = settings.dashboard_password
     sessions = Sessions(password.get_secret_value() if password else None)
+    limit = LoginLimit()
 
     def config() -> AppConfig:
         """config.yaml plus the saved changes, read again every time."""
@@ -137,18 +137,31 @@ def create_app(
         return api.Session(login_required=sessions.required, logged_in=ok, demo=demo)
 
     @app.post("/api/login", operation_id="login")
-    def login(body: api.LoginIn, response: Response) -> api.Session:
+    async def login(body: api.LoginIn, request: Request, response: Response) -> api.Session:
+        if wait := limit.wait():
+            raise HTTPException(
+                429,
+                f"Too many wrong passwords. Please wait {wait} seconds.",
+                headers={"Retry-After": str(wait)},
+            )
         token = sessions.login(body.password)
         if token is None:
-            time.sleep(1)  # makes guessing slow
+            limit.failed()
             raise HTTPException(401, "That password is not right.")
+        limit.succeeded()
         response.set_cookie(
-            COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="strict"
+            COOKIE,
+            token,
+            max_age=SESSION_SECONDS,
+            httponly=True,
+            samesite="strict",
+            secure=request.headers.get("origin", "").startswith("https://"),
         )
         return api.Session(login_required=True, logged_in=True, demo=demo)
 
     @app.post("/api/logout", operation_id="logout")
-    def logout(response: Response) -> api.Session:
+    def logout(request: Request, response: Response) -> api.Session:
+        sessions.logout(request.cookies.get(COOKIE))
         response.delete_cookie(COOKIE, httponly=True, samesite="strict")
         return api.Session(
             login_required=sessions.required, logged_in=not sessions.required, demo=demo
