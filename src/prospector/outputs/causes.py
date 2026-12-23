@@ -17,6 +17,7 @@ _CAUSES: list[tuple[re.Pattern[str], Cause]] = [
     (re.compile(p, re.I), Cause(key, label, temporary))
     for p, key, label, temporary in (
         (r"terms of service forbid", "terms", "Terms forbid automated access", False),
+        (r"terms of service could not", "terms_unread", "Terms could not be checked", False),
         (r"robots\.txt disallows", "robots", "robots.txt does not allow it", False),
         (r"crawl-delay", "crawl_delay", "Asks for a very long delay", False),
         (r"refused us|HTTP 40[13]\b", "refused", "Site refused us", False),

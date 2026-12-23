@@ -48,7 +48,7 @@ from prospector.crawler.fetcher import (
     build_user_agent,
 )
 from prospector.crawler.html import origin, soup_of, visible_text
-from prospector.crawler.js_fallback import PlaywrightRenderer
+from prospector.crawler.js_fallback import PlaywrightRenderer, looks_js_rendered
 from prospector.crawler.netguard import guarded_transport
 from prospector.crawler.page_finder import (
     GUIDELINE_FALLBACK_PATHS,
@@ -79,12 +79,24 @@ log = structlog.get_logger(__name__)
 MAX_CONTACT_LENGTH = Contact.__table__.columns["value"].type.length
 REFUSED_STATUSES = {401, 403}  # the site does not want us: never retried
 CPU_SECONDS = 90  # per site; the slowest of 215 real sites needed 4
+_TERMS_UNREAD = "terms of service could not be checked ({}): {}"
 ENOUGH_GUESTS = 3  # guest articles; with these, no further source is searched
 AUTHOR_SITEMAP = re.compile(r"author|contributor|categor", re.I)
 
 
 class TransientCrawlError(Exception):
-    """Worth retrying later (network trouble, robots.txt unreachable...)."""
+    """Worth retrying later (network trouble, robots.txt unreachable...).
+
+    Raised instead of storing a result, so what we knew about the site stays as it is."""
+
+
+@dataclass
+class Miss:
+    """Why there is no page."""
+
+    reason: str
+    temporary: bool = False  # "could not look", which is not "nothing there"
+    gone: bool = False
 
 
 class TooMuchWorkError(Exception):
@@ -136,6 +148,7 @@ class SiteCrawler:
         self.domain = domain
         self.config = config
         self.f = fetcher
+        self.unanswered: dict[str, list[str]] = {}  # stage -> temporary problems
 
     async def crawl(self) -> SiteCrawlResult:
         res = SiteCrawlResult(self.domain)
@@ -211,10 +224,19 @@ class SiteCrawler:
     # ---------------------------------------------------------------- terms
 
     async def _terms_forbid(self, res: SiteCrawlResult, links: SiteLinks) -> bool:
+        """The site's terms forbid crawling, or it has terms and we cannot read them."""
         for url in links.terms[:2]:
-            page = await self._try(url, "terms")
-            if page is None:
-                continue
+            page = await self._get(url, "terms")
+            if isinstance(page, Miss):
+                if page.temporary:
+                    raise TransientCrawlError(f"terms of service: {page.reason}")
+                if page.gone:
+                    continue
+                res.stop(SiteStatus.SKIPPED, _TERMS_UNREAD.format(page.reason, url))
+                return True
+            if looks_js_rendered(page.text):
+                res.stop(SiteStatus.SKIPPED, _TERMS_UNREAD.format("needs a browser", url))
+                return True
             evidence = find_scraping_prohibition(visible_text(page.text))
             if evidence:
                 res.pages["terms"] = page
@@ -239,6 +261,9 @@ class SiteCrawler:
             if page is not None:
                 res.pages["guidelines"] = page
                 break
+        else:
+            if links.guidelines:  # a real link; guessed addresses may answer anything
+                self._stop_if_unanswered("guidelines")
         for role in ("contact", "about"):
             for url in getattr(links, role)[:1]:
                 page = await self._try(url, role)
@@ -287,6 +312,10 @@ class SiteCrawler:
             add(blog_first(links.articles), "homepage")
 
         res.article_source = source
+        if not found:
+            self._stop_if_unanswered("listing", "feed", "sitemap")
+        if not any(found.values()):
+            self._stop_if_unanswered("listing")
         guests: list[FetchedPage] = []
         others: list[FetchedPage] = []
         order = sorted(found, key=lambda u: found[u] is None)  # stable: guests, then the rest
@@ -295,14 +324,22 @@ class SiteCrawler:
                 len(guests) >= ENOUGH_GUESTS and len(guests) + len(others) >= want
             ):
                 break
-            page = await self._try(url, "article")
+            try:
+                page = await self._try(url, "article")
+            except PageBudgetExceededError:
+                res.budget_exhausted = True  # keep what we have
+                break
             if page is None:
+                if len(self.unanswered.get("article", [])) >= 3 and not guests + others:
+                    break  # no point in asking a site that is down for ten more pages
                 continue
             page.listed_as = found[url]
             data = extract_article(
                 page.final_url, page.text, self.domain, page.headers, listed=page.listed_as
             )
             (guests if data.guest_sign else others).append(page)
+        if len(self.unanswered.get("article", [])) > len(guests) + len(others):
+            self._stop_if_unanswered("article")
         res.articles = guests + others[: max(0, want - len(guests))]
 
     async def _guest_listings(self, urls: list[str], add: Callable, *, limit: int) -> None:
@@ -348,16 +385,39 @@ class SiteCrawler:
     # -------------------------------------------------------------- helper
 
     async def _try(self, url: str, stage: str, *, html_only: bool = True) -> FetchedPage | None:
-        """Fetch a non-essential page; robots/HTTP/network problems just mean "not found"."""
-        try:
-            page = await self.f.fetch(url, stage, render_js=html_only)
-        except (RobotsDisallowedError, FetchError, RobotsUnavailableError):
-            return None
-        if not page.ok or page.offsite_redirect:
-            return None
-        if html_only and not page.is_html:
+        """The page, or None. Temporary problems are remembered in ``unanswered``."""
+        page = await self._get(url, stage, html_only=html_only)
+        if isinstance(page, Miss):
+            if page.temporary:
+                self.unanswered.setdefault(stage, []).append(page.reason)
             return None
         return page
+
+    async def _get(self, url: str, stage: str, *, html_only: bool = True) -> FetchedPage | Miss:
+        try:
+            page = await self.f.fetch(url, stage, render_js=html_only)
+        except RobotsDisallowedError as exc:
+            return Miss(str(exc))
+        except RobotsUnavailableError as exc:
+            return Miss(str(exc), temporary=True)
+        except FetchError as exc:
+            return Miss(exc.reason, temporary=exc.temporary)
+        if page.offsite_redirect:
+            return Miss(f"redirects to another site: {page.offsite_redirect}")
+        if not page.ok:
+            return Miss(
+                f"HTTP {page.status}",
+                temporary=page.status == 429 or page.status >= 500,
+                gone=page.status in (404, 410),
+            )
+        if html_only and not page.is_html:
+            return Miss(f"is not HTML ({page.content_type})")
+        return page
+
+    def _stop_if_unanswered(self, *stages: str) -> None:
+        for stage in stages:
+            if reasons := self.unanswered.get(stage):
+                raise TransientCrawlError(f"{stage} pages did not answer: {reasons[-1]}")
 
 
 # ------------------------------------------------------------------- entry
