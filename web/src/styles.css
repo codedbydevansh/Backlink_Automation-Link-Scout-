@@ -1,68 +1,51 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter/index.css";
 @import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource-variable/urbanist/index.css"; /* logo and login page only */
 
-/* ------------------------------------------------------------------ design tokens */
+/* ------------------------------------------------------------------ design tokens
+   light-dark(value in the light theme, value in the dark theme) */
 
 :root {
-  color-scheme: dark light;
+  color-scheme: light dark; /* the system decides ... */
 
-  --bg: #010102; /* sidebar and app background */
-  --panel: #0f1011;
-  --hover: #141516;
-  --field: #141516;
-  --selected: #18191a;
-  --popover: #191a1b;
-  --line: #23252a;
-  --line-strong: #34343a;
+  --bg: light-dark(#f3f4f6, #010102); /* sidebar and app background */
+  --panel: light-dark(#ffffff, #0f1011);
+  --hover: light-dark(#f5f6f7, #141516);
+  --field: light-dark(#ffffff, #141516);
+  --selected: light-dark(#eceef1, #18191a);
+  --popover: light-dark(#ffffff, #191a1b);
+  --line: light-dark(#e2e4e8, #23252a);
+  --line-strong: light-dark(#c9ccd3, #34343a);
 
-  --text: #f7f8f8;
-  --text-2: #d0d6e0;
-  --text-3: #8a8f98;
-  --text-off: #62666d; /* disabled and decoration only */
+  --text: light-dark(#17181b, #f7f8f8);
+  --text-2: light-dark(#3a3e46, #d0d6e0);
+  --text-3: light-dark(#5f646d, #8a8f98);
+  --text-off: light-dark(#9a9ea6, #62666d); /* disabled and decoration only */
 
   --accent: #5e6ad2;
-  --accent-hover: #505bc0;
-  --accent-text: #828fff;
+  --accent-hover: light-dark(#4d58bd, #505bc0);
+  --accent-text: light-dark(#4a55bd, #828fff);
   --on-accent: #ffffff;
-  --selection: rgb(94 106 210 / 0.16);
+  --selection: light-dark(rgb(94 106 210 / 0.12), rgb(94 106 210 / 0.16));
 
-  --good: #4cb782;
-  --warn: #e2a336;
-  --bad: #eb5757;
+  --good: light-dark(#1d7a4c, #4cb782);
+  --warn: light-dark(#8f5a00, #e2a336);
+  --bad: light-dark(#c03535, #eb5757);
 
-  --scrim: rgb(0 0 0 / 0.6);
-  --pop-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+  /* the company's colours: logo and login page only */
+  --brand-sub: light-dark(#0f55e6, #3a7ef6);
+
+  --scrim: light-dark(rgb(20 22 28 / 0.32), rgb(0 0 0 / 0.6));
+  --pop-shadow: 0 8px 24px light-dark(rgb(20 22 28 / 0.14), rgb(0 0 0 / 0.4));
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f3f4f6;
-    --panel: #ffffff;
-    --hover: #f5f6f7;
-    --field: #ffffff;
-    --selected: #eceef1;
-    --popover: #ffffff;
-    --line: #e2e4e8;
-    --line-strong: #c9ccd3;
-
-    --text: #17181b;
-    --text-2: #3a3e46;
-    --text-3: #5f646d;
-    --text-off: #9a9ea6;
-
-    --accent: #5e6ad2;
-    --accent-hover: #4d58bd;
-    --accent-text: #4a55bd;
-    --selection: rgb(94 106 210 / 0.12);
-
-    --good: #1d7a4c;
-    --warn: #8f5a00;
-    --bad: #c03535;
-
-    --scrim: rgb(20 22 28 / 0.32);
-    --pop-shadow: 0 8px 24px rgb(20 22 28 / 0.14);
-  }
+/* ... unless a theme was chosen in Settings (public/theme.js) */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -89,8 +72,13 @@
   --color-bad: var(--bad);
   --color-scrim: var(--scrim);
   --color-transparent: transparent;
+  --color-white: #ffffff;
+  --color-brand-sub: var(--brand-sub);
+  --color-brand-sub-dark: #3a7ef6;
+  --color-brand-mist: #b9bac3;
 
   --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-brand: "Urbanist Variable", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
   --text-*: initial;
@@ -193,6 +181,19 @@
 @keyframes breathe {
   50% {
     opacity: 0.5;
+  }
+}
+@utility brand-night {
+  background:
+    radial-gradient(60% 55% at 78% 92%, rgb(63 94 230 / 0.42), transparent 70%),
+    radial-gradient(48% 42% at 48% 100%, rgb(109 63 208 / 0.4), transparent 72%), #000000;
+}
+@utility brand-button {
+  & {
+    background: linear-gradient(95deg, #6d3fd0 0%, #3f5ee6 100%);
+  }
+  &:hover {
+    background: linear-gradient(95deg, #6037bb 0%, #3752cf 100%);
   }
 }
 @utility pop-in {

@@ -335,7 +335,7 @@ export function Sites() {
                 {(["label", "niche", "pricing", "status"] as const).map((k) => (
                   <SubMenu key={k} label={FILTER_NAMES[k] ?? k}>
                     {facetValues(facets.data, k).map(([v, n]) => <MenuCheck key={v} count={num(n)} checked={filter[k]?.includes(v) ?? false} onChange={(on) => toggle(k, v, on)}>{valueName(k, v)}</MenuCheck>)}
-                    {!facetValues(facets.data, k).length && <MenuTitle>Nothing to choose yet</MenuTitle>}
+                    {!facetValues(facets.data, k).length && <MenuItem disabled onSelect={() => {}}>{facets.isPending ? "Loading…" : "Nothing to choose yet"}</MenuItem>}
                   </SubMenu>
                 ))}
                 <SubMenu label="Has">

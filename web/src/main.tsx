@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { QueryCache, QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { Component, type ReactNode, StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-dom";
@@ -17,12 +17,19 @@ import { Settings } from "./screens/Settings";
 import { Sites } from "./screens/Sites";
 import { StartRunDialog } from "./screens/StartRun";
 import "./styles.css";
+import { NAME } from "./ui/brand";
 import { TipProvider } from "./ui/overlays";
 import { Shell } from "./ui/shell";
 import { Empty, Failure } from "./ui/states";
 import { Toasts } from "./ui/toasts";
 
-const client = new QueryClient({
+const client: QueryClient = new QueryClient({
+  // the login ran out, or the server was restarted: back to the login page
+  queryCache: new QueryCache({
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 401) void client.invalidateQueries({ queryKey: ["session"] });
+    },
+  }),
   defaultOptions: {
     queries: {
       // a clear refusal will not change by asking again
@@ -42,9 +49,9 @@ function Screens() {
   const { data } = useOverview();
   const run = data?.active ? data.run : null;
   useEffect(() => {
-    const name = TITLES[pathname.split("/")[1] ?? ""] ?? "Waypost";
+    const name = TITLES[pathname.split("/")[1] ?? ""] ?? NAME;
     const progress = run?.total ? `${run.finished}/${run.total} · ` : "";
-    document.title = `${progress}${name} · Waypost`;
+    document.title = `${progress}${name} · ${NAME}`;
   }, [pathname, run?.finished, run?.total]);
   return (
     <Shell>

@@ -2,8 +2,9 @@ import { useMutation } from "@tanstack/react-query";
 import { Plus, Upload, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { http, ok, type SeedPreview, type SettingsOut } from "../api/client";
-import { useOverview, useRefresh, useSettings } from "../lib/data";
+import { useLogout, useOverview, useRefresh, useSession, useSettings } from "../lib/data";
 import { count, num } from "../lib/format";
+import { setTheme, theme, THEMES, type Theme } from "../lib/theme";
 import { Button, Field, Input } from "../ui/basics";
 import { Switch } from "../ui/overlays";
 import { Header } from "../ui/shell";
@@ -49,6 +50,24 @@ function ListEditor({ name, one, values, onChange, placeholder }: { name: string
         <Button className="h-8" icon={<Plus size={13} />} disabled={!text.trim()} onClick={add}>Add</Button>
       </div>
     </div>
+  );
+}
+
+/** Applies at once, and is not part of "Save changes": it belongs to this browser. */
+function ThemeChoice() {
+  const now = theme.use();
+  return (
+    <fieldset>
+      <legend className="sr-only">Theme</legend>
+      <div className="inline-flex rounded-control border border-line-strong p-0.5">
+        {(Object.keys(THEMES) as Theme[]).map((t) => (
+          <label key={t} className="press flex h-7 items-center rounded-[4px] px-3 font-medium text-text-3 hover:text-text has-checked:bg-selected has-checked:text-text has-focus-visible:outline-2 has-focus-visible:outline-accent-text">
+            <input type="radio" name="theme" value={t} checked={now === t} onChange={() => setTheme(t)} className="sr-only" />
+            {THEMES[t]}
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 
@@ -140,6 +159,8 @@ const flat = (c: Config, name: string) => ({
 function Form({ saved }: { saved: SettingsOut }) {
   const refresh = useRefresh();
   const { data: overview } = useOverview();
+  const { data: session } = useSession();
+  const logout = useLogout();
   const start = flat(saved.config, saved.name);
   const [draft, setDraft] = useState(start);
   const [basis, setBasis] = useState(JSON.stringify(start));
@@ -189,7 +210,9 @@ function Form({ saved }: { saved: SettingsOut }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 md:px-6">
         <Group title="You" hint="Saved with every label you set and every run you start.">
           <Field label="Your name" htmlFor="name" error={String(draft.name).trim() ? null : "Please enter a name."}><Input id="name" className="max-w-72" maxLength={100} value={String(draft.name)} onChange={(e) => set("name", e.target.value)} /></Field>
+          {session?.login_required && <div><Button busy={logout.isPending} onClick={() => logout.mutate()}>Sign out</Button></div>}
         </Group>
+        <Group title="Theme" hint="For this browser only. System follows your computer's setting."><ThemeChoice /></Group>
         <Group title="Search" hint={overview?.search.configured ? `${overview.search.left === null ? "" : `The account can pay for ${num(overview.search.left)} searches. `}${num(overview.search.budget_left)} left in this month's budget.` : "Every page of results is one paid search."}>{numbers("search")}</Group>
         <Group title="Niches" hint="The topics to search for.">{list("niches", "Niches", "niche", "For example: home design")}</Group>
         <Group title="Footprints" hint="Phrases that guest post pages use. Each one is searched together with each niche.">{list("footprints", "Footprints", "footprint", "For example: write for us")}</Group>

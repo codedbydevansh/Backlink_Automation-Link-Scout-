@@ -42,6 +42,7 @@ export function connect(client: QueryClient): () => void {
     clearTimeout(watchdog);
     clearTimeout(timer);
     connection.set({ state: "lost", at: connection.get().at });
+    void client.invalidateQueries({ queryKey: ["session"] }); // or was it the login that ended?
     timer = window.setTimeout(open, RETRY);
   };
   const open = () => {

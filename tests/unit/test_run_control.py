@@ -504,3 +504,17 @@ def test_cli_uses_the_saved_settings(tmp_path, monkeypatch) -> None:
     with session_scope(make_session_factory(make_engine(url))) as s:
         app_settings.save_changes(s, ctx.file_config, {"niches": ["b"]}, actor="Dev")
     assert AppContext().config.niches == ["b"] and AppContext().file_config.niches == ["a"]
+
+
+def test_a_stopped_worker_is_forgotten_and_a_killed_one_shown(factory, conn) -> None:
+    stopped, killed = make_worker(conn, simple=True), make_worker(conn, simple=True)
+    stopped.hostname, killed.hostname = "container-1", "container-2"
+    for w in (stopped, killed):
+        w.register_birth()
+        w.heartbeat()
+    assert [w["online"] for w in control.sync_workers(factory, conn)] == [True, True]
+    stopped.teardown()  # what a normal stop or an update of the containers does
+    conn.delete(killed.key)  # what Redis does some time after a kill; there is no goodbye
+    conn.srem("rq:workers", killed.key)
+    left = control.sync_workers(factory, conn)
+    assert [(w["name"], w["online"]) for w in left] == [(killed.name, False)]

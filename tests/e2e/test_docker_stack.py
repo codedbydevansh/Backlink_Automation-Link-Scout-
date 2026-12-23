@@ -105,6 +105,19 @@ def test_start_pause_resume_stop_in_the_browser(stack) -> None:
     assert re.search(rf"crawled\s+{stored}\b", stats), stats
 
 
+def test_replaced_workers_vanish_and_killed_ones_are_shown(stack) -> None:
+    def workers() -> list[bool]:
+        return sorted(w["online"] for w in api("/api/overview")["workers"])
+
+    wait_for("three workers", lambda: workers() == [True] * 3, 40)
+    # an update: every worker gets a new container
+    compose("up", "-d", "--scale", "worker=3", "--force-recreate", "--no-deps", "worker")
+    wait_for("only the three new ones", lambda: workers() == [True] * 3, 20)
+    victim = compose("ps", "-q", "worker").split()[0]
+    subprocess.run(["docker", "kill", victim], check=True, capture_output=True)
+    wait_for("one offline worker", lambda: workers() == [False, True, True], 90)
+
+
 def test_all_workers_die_and_the_run_goes_on_later(stack) -> None:
     run_id = api("/api/runs", {"niches": ["web development"], "pages": 0})["run_id"]
     wait_for("a site in work", lambda: api("/api/overview")["run"]["crawling"], 30)

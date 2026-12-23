@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import * as RDialog from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
-import { Bookmark, Compass, Globe, History, Keyboard, LayoutList, Pause, Play, Settings, SquareCheck } from "lucide-react";
+import { Bookmark, Compass, Globe, History, Keyboard, LayoutList, LogOut, Pause, Play, Settings, SquareCheck, SunMoon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { http, ok } from "../api/client";
-import { useOverview, useRunAction, useViews } from "../lib/data";
+import { useLogout, useOverview, useRunAction, useSession, useViews } from "../lib/data";
 import { BUILT_IN_VIEWS } from "../lib/filters";
 import { SHORTCUTS } from "../lib/keys";
 import { overlay } from "../lib/store";
+import { setTheme, theme, THEMES, type Theme } from "../lib/theme";
 import { Kbd } from "../ui/basics";
 import { Dialog } from "../ui/overlays";
 import { LabelBadge } from "../ui/status";
@@ -33,6 +34,8 @@ function Commands({ close }: { close: () => void }) {
   const { data: overview } = useOverview();
   const { data: views } = useViews();
   const action = useRunAction();
+  const { data: session } = useSession();
+  const logout = useLogout();
   const sites = useQuery({
     queryKey: ["sites", "command", q],
     queryFn: () => ok(http.GET("/api/sites", { params: { query: { q, limit: 8, sort: "confidence" } } })),
@@ -71,6 +74,12 @@ function Commands({ close }: { close: () => void }) {
           <Item value="Runs" icon={<History {...icon} />} onSelect={go("/runs")}>Runs</Item>
           <Item value="Settings" icon={<Settings {...icon} />} onSelect={go("/settings")}>Settings</Item>
           <Item value="Keyboard shortcuts" icon={<Keyboard {...icon} />} onSelect={() => overlay.set("shortcuts")}>Keyboard shortcuts</Item>
+          {session?.login_required && <Item value="Sign out" icon={<LogOut {...icon} />} onSelect={() => { close(); logout.mutate(); }}>Sign out</Item>}
+        </Command.Group>
+        <Command.Group heading="Theme" className={heading}>
+          {(Object.keys(THEMES) as Theme[]).filter((t) => t !== theme.get()).map((t) => (
+            <Item key={t} value={`Theme ${THEMES[t]} mode`} icon={<SunMoon {...icon} />} onSelect={() => { setTheme(t); close(); }}>Theme: {THEMES[t]}</Item>
+          ))}
         </Command.Group>
         <Command.Group heading="Views" className={heading}>
           {[...BUILT_IN_VIEWS, ...(views ?? [])].map((v) => (

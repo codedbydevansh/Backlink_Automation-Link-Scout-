@@ -7,6 +7,7 @@ const VIEWS: Record<string, (page: Page) => Promise<void>> = {
   Sites: async (page) => { await page.goto("/sites"); },
   "Sites, panel": async (page) => { await page.goto("/sites?label=dofollow"); await page.locator("#site-2").click(); await page.getByRole("region", { name: "Contacts" }).waitFor(); },
   "Sites, filter menu": async (page) => { await page.goto("/sites"); await page.getByRole("button", { name: "Filter" }).click(); await page.getByRole("menuitem", { name: "Label" }).press("ArrowRight"); },
+  "Sites, filter menu while it loads": async (page) => { await page.route("**/api/sites/facets", () => {}); await page.goto("/sites"); await page.getByRole("button", { name: "Filter" }).click(); await page.getByRole("menuitem", { name: "Label" }).press("ArrowRight"); await page.getByText("Loading…").waitFor(); },
   "Sites, selection": async (page) => { await page.goto("/sites"); await page.getByRole("checkbox", { name: "Select all sites in this list" }).click(); },
   Review: async (page) => { await page.goto("/review"); await page.getByText("What its links show").waitFor(); },
   Runs: async (page) => { await page.goto("/runs"); },

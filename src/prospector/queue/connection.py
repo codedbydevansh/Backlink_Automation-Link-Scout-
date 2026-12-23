@@ -9,6 +9,13 @@ HIGH, DEFAULT, LOW = "prospector-high", "prospector-default", "prospector-low"
 QUEUE_NAMES: tuple[str, ...] = (HIGH, DEFAULT, LOW)  # workers drain them in this order
 DEFAULT_PRIORITY = 5
 
+GOODBYE_FOR = 2 * 3600  # seconds; longer than a missing worker is remembered
+
+
+def goodbye_key(worker_name: str) -> str:
+    """Set by a worker that was stopped or replaced on purpose. A killed one cannot do that."""
+    return f"prospector:worker-left:{worker_name}"
+
 
 def get_redis(url: str) -> Redis:
     """RQ stores pickled payloads, so responses must stay as bytes."""

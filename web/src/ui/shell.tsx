@@ -7,6 +7,7 @@ import { clockTime, count, num } from "../lib/format";
 import { connection } from "../lib/live";
 import { navOpen, overlay } from "../lib/store";
 import { IconButton, Kbd } from "./basics";
+import { Logo } from "./brand";
 import { Tip } from "./overlays";
 
 const PLACES = [
@@ -16,14 +17,6 @@ const PLACES = [
   { to: "/runs", name: "Runs", icon: History },
   { to: "/settings", name: "Settings", icon: Settings },
 ];
-
-function Mark() {
-  return (
-    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden className="text-text">
-      <path d="M4 14V3h6.5L12.5 5.25 10.5 7.5H4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 function Health() {
   const { data } = useOverview();
@@ -67,9 +60,8 @@ function Sidebar() {
         )}
       >
         <div className="mb-3 flex h-7 items-center gap-2 px-2">
-          <Mark />
-          <span className="font-semibold text-text">Waypost</span>
-          {session?.demo && <span className="ml-auto rounded-[4px] border border-line-strong px-1.5 text-meta text-text-2">Demo data</span>}
+          <Logo />
+          {session?.demo && <span className="ml-auto rounded-[4px] border border-line-strong px-1 text-meta whitespace-nowrap text-text-2">Demo data</span>}
         </div>
         <button
           type="button"

@@ -84,6 +84,9 @@ jobs:
           uv run --project .. prospector dashboard --demo &
           curl --retry 30 --retry-connrefused --retry-delay 1 -s http://127.0.0.1:8700/api/health
           npx playwright test --project=demo --workers=1
+          DASHBOARD_PASSWORD=only-for-tests uv run --project .. prospector dashboard --demo --port 8702 &
+          curl --retry 30 --retry-connrefused --retry-delay 1 -s http://127.0.0.1:8702/api/session
+          npx playwright test --project=login
 
   docker:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

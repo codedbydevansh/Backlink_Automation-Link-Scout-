@@ -164,3 +164,35 @@ test("the export is exactly the selection", async ({ page }) => {
   expect((text.match(/\.example,/g) ?? []).length).toBeGreaterThanOrEqual(count);
   await expect(page.getByRole("button", { name: `Export ${count.toLocaleString("en-US")}` })).toBeVisible();
 });
+
+test("the theme can be chosen, stays after a reload, and can follow the system again", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, colorScheme: "dark" });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  const background = () => page.evaluate(() => (document.body ? getComputedStyle(document.body).backgroundColor : ""));
+  await page.goto("/settings");
+  await expect(page.getByRole("radio", { name: "System" })).toBeChecked();
+  const dark = await background();
+  // by keyboard, like any group of choices
+  await page.getByRole("radio", { name: "System" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "Light" })).toBeChecked();
+  const light = await background();
+  expect(light).not.toBe(dark);
+  await expect(page.getByText("unsaved change")).toHaveCount(0); // nothing to save
+  // the right colours are there before the app itself has started
+  await page.route("**/assets/*.js", (route) => route.abort());
+  await page.goto("/sites", { waitUntil: "commit" });
+  await expect.poll(background).toBe(light);
+  await page.unroute("**/assets/*.js");
+  await page.goto("/");
+  await page.locator("h1").waitFor();
+  expect(await background()).toBe(light);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("theme system");
+  await page.keyboard.press("Enter");
+  expect(await background()).toBe(dark);
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]); // nothing blocked by the page's policy
+  await context.close();
+});

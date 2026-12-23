@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from prospector.config import AppConfig
 from prospector.queue.checkpoint import RunRepo, new_run_id
-from prospector.queue.connection import DEFAULT_PRIORITY, HIGH, get_queues
+from prospector.queue.connection import DEFAULT_PRIORITY, HIGH, get_queues, goodbye_key
 from prospector.queue.dlq import DeadLetterRepo
 from prospector.queue.enqueue import clear_queues, enqueue_domain, queued_job_count
 from prospector.queue.locks import is_locked
@@ -390,11 +390,9 @@ def sync_workers(factory: sessionmaker[Session], conn: Redis) -> list[dict]:
     as offline instead of silently missing."""
     now = utcnow()
     seen: dict[str, WorkerHeartbeat] = {}
-    left: set[str] = set()
     for w in Worker.all(connection=conn):
         beat = w.last_heartbeat
         if w.death_date is not None:
-            left.add(w.name)
             continue
         beat = beat.replace(tzinfo=now.tzinfo) if beat and beat.tzinfo is None else beat
         job = w.get_current_job()
@@ -414,7 +412,8 @@ def sync_workers(factory: sessionmaker[Session], conn: Redis) -> list[dict]:
         for row in rows:
             online = row.name in seen and (now - row.seen_at).total_seconds() < WORKER_OFFLINE_AFTER
             replaced = newest_on_host[row.hostname] != row.name and not online
-            if row.name in left or replaced or now - row.seen_at > FORGET_WORKER_AFTER:
+            left = not online and conn.exists(goodbye_key(row.name))
+            if left or replaced or now - row.seen_at > FORGET_WORKER_AFTER:
                 s.delete(row)  # shut down properly, restarted, or long gone
                 continue
             out.append(

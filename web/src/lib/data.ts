@@ -6,6 +6,18 @@ import { count } from "./format";
 export const useSession = () =>
   useQuery({ queryKey: ["session"], queryFn: () => ok(http.GET("/api/session")), staleTime: Infinity });
 
+export function useLogout() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => ok(http.POST("/api/logout")),
+    onSuccess: (session) => {
+      client.setQueryData(["session"], session); // shows the login page
+      client.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" }); // nothing stays in memory
+    },
+    onError: toast.failed,
+  });
+}
+
 /** Kept fresh by the live connection. */
 export const useOverview = () =>
   useQuery<Overview>({ queryKey: ["overview"], queryFn: () => ok(http.GET("/api/overview")), staleTime: 30_000 });

@@ -96,7 +96,7 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 | `ALERT_WEBHOOK_URL` | no | Discord or Slack webhook (https only) for run summaries and error-rate alerts. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | no | Service-account JSON for Sheets (default `~/.config/gspread/service_account.json`). |
 | `DASHBOARD_PORT` | no | The dashboard's port on this computer when it runs in Docker (8700). |
-| `DASHBOARD_PASSWORD` | no | Login for the dashboard. Required before it may listen on any address other than 127.0.0.1. |
+| `DASHBOARD_PASSWORD` | no | Turns the login page on: everybody who opens the dashboard needs this password. On Windows, `powershell -ExecutionPolicy Bypass -File scripts\set-password.ps1` asks for it and applies it (`-Remove` turns it off). Otherwise add the line and run `docker compose up -d --no-deps dashboard`. Required before it may listen on any address other than 127.0.0.1. |
 | `DASHBOARD_ALLOWED_HOSTS` | no | Extra host names (comma separated) under which the dashboard may be opened, e.g. `seo-box.lan`. |
 | `LOG_FORMAT` / `LOG_LEVEL` | no | `json` (default) or `console`; `DEBUG`…`ERROR`. |
 
@@ -148,7 +148,8 @@ uv run prospector dashboard
 | Runs | Every run, its live log, and failures by cause with a retry for the temporary ones |
 | Settings | Niches, footprints, blocklist, limits, schedule, search budget, your own list of sites |
 
-`Ctrl K` finds sites and commands on every screen; `?` lists the shortcuts.
+`Ctrl K` finds sites and commands on every screen; `?` lists the shortcuts. Light, dark or
+"follow the system" is chosen in Settings, for each browser separately.
 
 - **Before a run starts** you see how many searches it will use and how many are left. A run that
   would go over the budget cannot be started. Only one run can be active.

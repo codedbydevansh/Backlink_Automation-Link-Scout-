@@ -133,6 +133,7 @@ def test_there_is_no_route_for_email_forms_or_ignoring_robots() -> None:
     }
     assert changing == {
         "POST /api/login",
+        "POST /api/logout",
         "POST /api/sites/export",
         "POST /api/sites/bulk",
         "POST /api/sites/{site_id}/label",
@@ -204,6 +205,8 @@ def test_login(make_client) -> None:
     cookie = answer.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=strict" in cookie
     assert client.get("/api/overview").status_code == 200
+    assert client.post("/api/logout").json()["logged_in"] is False
+    assert client.get("/api/overview").status_code == 401
     client.cookies.set("waypost_session", "9999999999.forged")
     assert client.get("/api/overview").status_code == 401
 
@@ -590,11 +593,14 @@ def test_the_frontend_is_served_for_every_screen(make_client, tmp_path) -> None:
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "app.js").write_text("1")
     (tmp_path / "index.html").write_text("<title>Waypost</title>")
+    (tmp_path / "theme.js").write_text("theme")
     client = make_client(web=tmp_path)
     for path in ("/", "/sites", "/runs/abc", "/../../secret"):
         answer = client.get(path)
         assert answer.status_code == 200 and "Waypost" in answer.text
     assert client.get("/assets/app.js").text == "1"
+    assert client.get("/theme.js").text == "theme"
+    assert "javascript" in client.get("/theme.js").headers["content-type"]
     assert client.get("/api/nothing").status_code == 404
 
 

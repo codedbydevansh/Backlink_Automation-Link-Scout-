@@ -146,7 +146,7 @@ class Guard:
                 if "=" in part
             )
             if not self.sessions.valid(cookies.get(COOKIE)):
-                return 401, "Please log in."
+                return 401, "Please sign in."
         return None
 
 

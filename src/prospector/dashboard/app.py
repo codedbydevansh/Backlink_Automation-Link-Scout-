@@ -147,6 +147,13 @@ def create_app(
         )
         return api.Session(login_required=True, logged_in=True, demo=demo)
 
+    @app.post("/api/logout", operation_id="logout")
+    def logout(response: Response) -> api.Session:
+        response.delete_cookie(COOKIE, httponly=True, samesite="strict")
+        return api.Session(
+            login_required=sessions.required, logged_in=not sessions.required, demo=demo
+        )
+
     # ---------------------------------------------------------------- overview, live
 
     @app.get("/api/health", operation_id="health")
@@ -538,7 +545,7 @@ def create_app(
         @app.get("/{path:path}", include_in_schema=False)
         def page(path: str) -> FileResponse:
             """Every other address is a screen of the single-page app."""
-            name = "favicon.svg" if path == "favicon.svg" else "index.html"
+            name = path if path in ("favicon.png", "theme.js") else "index.html"
             return FileResponse(folder / name, headers={"cache-control": "no-cache"})
 
     return app
