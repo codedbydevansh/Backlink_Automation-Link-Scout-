@@ -4,8 +4,10 @@ Money guards:
 - a (query, provider, page) already run this calendar month is never paid for again;
 - no request is sent once this month's request count reaches ``search.monthly_budget``, or
   once the account itself has no searches left;
-- each paid request is recorded together with the sites it found, in one committed
-  transaction, so neither a crash nor an exhausted quota loses results that were billed.
+- a request is reserved in the database before it is sent, so two programs never pay for the
+  same one, and one that is never answered still counts, because it may have been billed;
+- the answer is recorded together with the sites it found, in one committed transaction, so
+  neither a crash nor an exhausted quota loses results that were billed.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from prospector.crawler.page_finder import names_guidelines
 from prospector.discovery.blocklist import Blocklist
 from prospector.discovery.providers.base import (
     FatalProviderError,
+    NoAnswerError,
     SearchPage,
     SearchProvider,
     SearchProviderError,
@@ -34,7 +37,7 @@ from prospector.discovery.seeds import Seed
 from prospector.domain_utils import try_normalise_domain
 from prospector.storage.db import session_scope
 from prospector.storage.models import SiteStatus, utcnow
-from prospector.storage.repositories import Repos
+from prospector.storage.repositories import Repos, Reservation
 
 log = structlog.get_logger(__name__)
 
@@ -255,54 +258,88 @@ class DiscoveryService:
             for page in range(1, self.config.search.max_pages + 1, step):
                 now = self.clock()
                 with session_scope(self.factory) as s:
-                    repo = Repos(s).search_queries
-                    cached = repo.find_this_cycle(spec.query, provider, page, now=now)
-                    used = repo.count_this_cycle(provider, now=now)
+                    cached = Repos(s).search_queries.find_this_cycle(
+                        spec.query, provider, page, now=now
+                    )
                 if cached is not None:
                     report.requests_cached += 1
                     if not cached.has_more:
                         break  # that run reached the last page
                     continue
-                account_empty = (
-                    plan.account_left is not None
-                    and report.requests_sent + step > plan.account_left
-                )
-                if used + step > budget or account_empty:
-                    report.budget_exhausted = True
-                    log.warning(
-                        "discovery.budget_exhausted",
-                        used=used,
-                        budget=budget,
-                        account_empty=account_empty,
-                    )
+                if plan.account_left is not None and (
+                    report.requests_sent + step > plan.account_left
+                ):
+                    self._out_of_budget(report, account_empty=True)
                     return
-
                 if self.should_stop():
                     report.interrupted = True
                     return
-                started = time.monotonic()
-                try:
-                    result = await self.provider.search(spec.query, page)
-                except FatalProviderError:
-                    raise
-                except SearchProviderError as exc:
-                    report.provider_errors += 1
-                    report.errors.append(f"{spec.query} (page {page}): {exc}")
-                    self._log_search(spec, page, "error", started, error=str(exc))
+                with session_scope(self.factory) as s:
+                    claim = Repos(s).search_queries.reserve(
+                        spec.query, provider, range(page, page + step), budget, now=now
+                    )
+                if claim is Reservation.NO_BUDGET:
+                    self._out_of_budget(report, account_empty=False)
+                    return
+                if claim is not Reservation.OK:  # another program is at it
+                    report.requests_cached += 1
                     break
-                report.requests_sent += len(result.page_counts) or 1
-                report.cost_usd += result.cost_usd
-                waiting = self.store_page(spec, page, result, report)
-                self.on_page(report, waiting)
-                self._log_search(spec, page, "ok", started)
-                if not result.has_more:
+                if not await self._send(spec, page, now, report):
                     break
 
+    def _out_of_budget(self, report: DiscoveryReport, *, account_empty: bool) -> None:
+        report.budget_exhausted = True
+        log.warning(
+            "discovery.budget_exhausted",
+            budget=self.config.search.monthly_budget,
+            account_empty=account_empty,
+        )
+
+    async def _send(
+        self, spec: QuerySpec, page: int, now: datetime, report: DiscoveryReport
+    ) -> bool:
+        """Send one reserved search. True if there may be more pages."""
+        started = time.monotonic()
+        try:
+            result = await self.provider.search(spec.query, page)
+        except SearchProviderError as exc:
+            lost = isinstance(exc, NoAnswerError)
+            self._release(spec, now, charged=lost)
+            if lost:  # count what it may have cost
+                report.requests_sent += self.provider.pages_per_request
+                report.cost_usd += self.provider.estimate_cost(spec.query) or 0
+            if isinstance(exc, FatalProviderError):
+                raise
+            report.provider_errors += 1
+            report.errors.append(f"{spec.query} (page {page}): {exc}")
+            self._log_search(spec, page, "error", started, error=str(exc))
+            return False
+        except BaseException:  # stopped in the middle: nobody knows if it was charged
+            self._release(spec, now, charged=True)
+            raise
+        report.requests_sent += len(result.page_counts) or 1
+        report.cost_usd += result.cost_usd
+        waiting = self.store_page(spec, page, result, report, at=now)
+        self.on_page(report, waiting)
+        self._log_search(spec, page, "ok", started)
+        return result.has_more
+
+    def _release(self, spec: QuerySpec, now: datetime, *, charged: bool) -> None:
+        with session_scope(self.factory) as s:
+            Repos(s).search_queries.release(spec.query, self.provider.name, now, charged=charged)
+
     def store_page(
-        self, spec: QuerySpec, page: int, result: SearchPage, report: DiscoveryReport
+        self,
+        spec: QuerySpec,
+        page: int,
+        result: SearchPage,
+        report: DiscoveryReport,
+        *,
+        at: datetime | None = None,
     ) -> list[str]:
         """Record a paid search and the sites it found, together or not at all.
         Several pages from one request are recorded one by one: each was billed."""
+        at = at or self.clock()
         counts = result.page_counts or (len(result.results),)
         last = len(counts) - 1
         with session_scope(self.factory) as s:
@@ -312,9 +349,10 @@ class DiscoveryService:
                     self.provider.name,
                     page + i,
                     results_count,
-                    run_at=self.clock(),
+                    run_at=at,
                     has_more=i < last or result.has_more,
                 )
+            Repos(s).search_queries.release(spec.query, self.provider.name, at)  # pages not billed
             return self._store_results(s, spec, result, report)
 
     def store_results(self, spec: QuerySpec, result: SearchPage, report: DiscoveryReport) -> None:

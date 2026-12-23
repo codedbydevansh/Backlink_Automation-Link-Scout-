@@ -33,6 +33,7 @@ from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt
 
 from prospector.discovery.providers.base import (
     AuthError,
+    NoAnswerError,
     QuotaExceededError,
     RateLimitedError,
     SearchPage,
@@ -163,11 +164,11 @@ class DataForSeoProvider(SearchProvider):
         except _Retryable as exc:
             cls = RateLimitedError if exc.rate_limited else SearchProviderError
             raise cls(f"DataForSEO: {exc} (after {self.max_retries + 1} attempts)") from None
-        except httpx.ConnectError:
+        except (httpx.ConnectError, httpx.ConnectTimeout):  # never sent
             raise SearchProviderError("DataForSEO: cannot connect") from None
         except httpx.HTTPError as exc:
             # sent, but no answer: it may have been charged, so it is not sent again
-            raise SearchProviderError(f"DataForSEO: no answer ({type(exc).__name__})") from None
+            raise NoAnswerError(f"DataForSEO: no answer ({type(exc).__name__})") from None
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def _post(self, task: dict[str, Any]) -> httpx.Response:

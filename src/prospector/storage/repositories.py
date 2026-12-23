@@ -11,10 +11,11 @@ import calendar
 import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
+from enum import Enum, StrEnum
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from prospector.domain_utils import normalise_domain
@@ -29,6 +30,7 @@ from prospector.storage.models import (
     Pricing,
     SampleArticle,
     SearchQuery,
+    SearchState,
     SiteStatus,
     StatedPolicy,
     Website,
@@ -437,8 +439,60 @@ class CrawlLogRepo:
 
 
 class SearchQueryRepo:
+    """Every paid search has a row *before* it is sent, so that two programs never pay for the
+    same one, and so that a search without an answer still counts for the budget."""
+
+    STALE = timedelta(minutes=30)  # an answer takes 5 minutes at most: the program is gone
+
     def __init__(self, session: Session) -> None:
         self.s = session
+
+    def reserve(
+        self, query: str, provider: str, pages: Iterable[int], budget: int,
+        now: datetime | None = None,
+    ) -> Reservation:  # fmt: skip
+        """Claim these pages of ``query``. Commit before sending anything."""
+        now = now or utcnow()
+        pages = list(pages)
+        if self.s.get_bind().dialect.name == "postgresql":  # one at a time: the budget is shared
+            self.s.execute(select(func.pg_advisory_xact_lock(727_001)))
+        for page in pages:
+            row = self._newest(query, provider, page, now)
+            if row is None:
+                continue
+            if row.state == SearchState.SENT.value and now - row.run_at < self.STALE:
+                return Reservation.TAKEN
+            if row.state == SearchState.DONE.value:
+                return Reservation.DONE
+            row.state, row.cycle = SearchState.NO_ANSWER.value, None  # may be sent again
+        self.s.flush()
+        if self.count_this_cycle(provider, now=now) + len(pages) > budget:
+            return Reservation.NO_BUDGET
+        for page in pages:
+            self.s.add(
+                SearchQuery(query=query, provider=provider, page=page, run_at=now,
+                            state=SearchState.SENT.value, cycle=_cycle(now))
+            )  # fmt: skip
+        try:
+            self.s.flush()
+        except IntegrityError:  # somebody else was a moment faster
+            self.s.rollback()
+            return Reservation.TAKEN
+        return Reservation.OK
+
+    def release(self, query: str, provider: str, now: datetime, *, charged: bool = False) -> None:
+        """What is still reserved was not needed, or (``charged``) perhaps paid for nothing."""
+        mine = (
+            SearchQuery.query == query,
+            SearchQuery.provider == provider,
+            SearchQuery.cycle == _cycle(now),
+            SearchQuery.state == SearchState.SENT.value,
+        )
+        if charged:
+            lost = {"state": SearchState.NO_ANSWER.value, "cycle": None}
+            self.s.execute(update(SearchQuery).where(*mine).values(**lost))
+        else:
+            self.s.execute(delete(SearchQuery).where(*mine))
 
     def record(
         self,
@@ -450,34 +504,40 @@ class SearchQueryRepo:
         *,
         has_more: bool = False,
     ) -> SearchQuery:
-        row = SearchQuery(
-            query=query,
-            provider=provider,
-            page=page,
-            results_count=results_count,
-            has_more=has_more,
-            run_at=run_at or utcnow(),
-        )
-        self.s.add(row)
+        """An answered search: fills its reservation, if there is one."""
+        at = run_at or utcnow()
+        stmt = select(SearchQuery).where(
+            SearchQuery.query == query, SearchQuery.provider == provider,
+            SearchQuery.page == page, SearchQuery.cycle == _cycle(at),
+        )  # fmt: skip
+        row = self.s.execute(stmt).scalar_one_or_none()
+        if row is None:
+            row = SearchQuery(query=query, provider=provider, page=page, run_at=at)
+            row.cycle = _cycle(at)
+            self.s.add(row)
+        row.results_count, row.has_more = results_count, has_more
+        row.state = SearchState.DONE.value
         self.s.flush()
         return row
+
+    def _newest(
+        self, query: str, provider: str, page: int, now: datetime | None, *states: SearchState
+    ) -> SearchQuery | None:
+        stmt = select(SearchQuery).where(
+            SearchQuery.query == query, SearchQuery.provider == provider,
+            SearchQuery.page == page, SearchQuery.run_at >= month_start(now),
+        )  # fmt: skip
+        if states:
+            stmt = stmt.where(SearchQuery.state.in_([s.value for s in states]))
+        # a row that still blocks (has a cycle) before one that only counts
+        stmt = stmt.order_by(SearchQuery.cycle.is_(None), SearchQuery.run_at.desc()).limit(1)
+        return self.s.execute(stmt).scalar_one_or_none()
 
     def find_this_cycle(
         self, query: str, provider: str, page: int, now: datetime | None = None
     ) -> SearchQuery | None:
-        """Most recent run of this exact request in the current cycle, if any."""
-        stmt = (
-            select(SearchQuery)
-            .where(
-                SearchQuery.query == query,
-                SearchQuery.provider == provider,
-                SearchQuery.page == page,
-                SearchQuery.run_at >= month_start(now),
-            )
-            .order_by(SearchQuery.run_at.desc())
-            .limit(1)
-        )
-        return self.s.execute(stmt).scalar_one_or_none()
+        """The answer to this exact request in the current cycle, if there was one."""
+        return self._newest(query, provider, page, now, SearchState.DONE)
 
     def already_run_this_cycle(
         self, query: str, provider: str, page: int, now: datetime | None = None
@@ -485,10 +545,22 @@ class SearchQueryRepo:
         return self.find_this_cycle(query, provider, page, now) is not None
 
     def count_this_cycle(self, provider: str | None = None, now: datetime | None = None) -> int:
+        """Searches paid for, being sent now, or perhaps paid for (no answer)."""
         stmt = select(func.count(SearchQuery.id)).where(SearchQuery.run_at >= month_start(now))
         if provider:
             stmt = stmt.where(SearchQuery.provider == provider)
         return self.s.execute(stmt).scalar_one()
+
+
+class Reservation(Enum):
+    OK = "send it"
+    DONE = "answered already this month"
+    TAKEN = "somebody else is sending it"
+    NO_BUDGET = "the monthly budget is used up"
+
+
+def _cycle(at: datetime) -> str:
+    return f"{at:%Y-%m}"
 
 
 # ---------------------------------------------------------------------- bundle

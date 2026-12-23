@@ -67,6 +67,12 @@ class Pricing(StrEnum):
     NOT_STATED = "not_stated"
 
 
+class SearchState(StrEnum):
+    SENT = "sent"  # reserved before the request goes out
+    DONE = "done"
+    NO_ANSWER = "no_answer"  # sent, never answered: it may have been charged
+
+
 class StatedPolicy(StrEnum):
     DOFOLLOW = "dofollow"
     NOFOLLOW = "nofollow"
@@ -454,7 +460,12 @@ class DeadLetter(Base):
 
 class SearchQuery(Base):
     __tablename__ = "search_queries"
-    __table_args__ = (Index("ix_search_queries_lookup", "query", "provider", "page", "run_at"),)
+    __table_args__ = (
+        Index("ix_search_queries_lookup", "query", "provider", "page", "run_at"),
+        # one paid search per month, whoever asks; the database itself refuses a second one
+        Index("uq_search_queries_cycle", "provider", "cycle", "page", "query", unique=True),
+        _check_in("state", SearchState, "state"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     query: Mapped[str] = mapped_column(Text, nullable=False)
@@ -463,3 +474,6 @@ class SearchQuery(Base):
     results_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     has_more: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     run_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default=SearchState.DONE.value)
+    # month in which this row blocks the same search; NULL: it only counts for the budget
+    cycle: Mapped[str | None] = mapped_column(String(7))

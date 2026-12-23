@@ -17,6 +17,7 @@ from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt
 
 from prospector.discovery.providers.base import (
     AuthError,
+    NoAnswerError,
     QuotaExceededError,
     RateLimitedError,
     SearchPage,
@@ -37,9 +38,12 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class _Retryable(Exception):
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
+    def __init__(
+        self, message: str, retry_after: float | None = None, *, sent: bool = False
+    ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.sent = sent  # it reached them, so it may have been counted
 
 
 class SerpApiProvider(SearchProvider):
@@ -108,7 +112,9 @@ class SerpApiProvider(SearchProvider):
                 with attempt:
                     return await self._request(url, params)
         except _Retryable as exc:
-            cls = RateLimitedError if "429" in str(exc) else SearchProviderError
+            cls: type[SearchProviderError] = NoAnswerError if exc.sent else SearchProviderError
+            if "429" in str(exc):
+                cls = RateLimitedError
             raise cls(f"SerpAPI: {exc} (after {self.max_retries + 1} attempts)") from None
         raise AssertionError("unreachable")  # pragma: no cover
 
@@ -121,10 +127,12 @@ class SerpApiProvider(SearchProvider):
     async def _request(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
             resp = await self._client.get(url, params=params, timeout=self.timeout)
-        except httpx.TimeoutException:
-            raise _Retryable("request timed out") from None
-        except httpx.TransportError as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:  # never sent
             raise _Retryable(f"network error ({type(exc).__name__})") from None
+        except httpx.TimeoutException:
+            raise _Retryable("request timed out", sent=True) from None
+        except httpx.TransportError as exc:
+            raise _Retryable(f"network error ({type(exc).__name__})", sent=True) from None
 
         try:
             data = resp.json()

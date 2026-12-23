@@ -17,6 +17,10 @@ depends_on: str | Sequence[str] | None = None
 
 # table -> columns; a server default fills the rows that exist and is then removed
 _COLUMNS: dict[str, list[sa.Column]] = {
+    "search_queries": [
+        sa.Column("state", sa.String(10), nullable=False, server_default="done"),
+        sa.Column("cycle", sa.String(7)),
+    ],
     "websites": [sa.Column("found_url", sa.Text())],
     "sample_articles": [
         sa.Column("guest_sign", sa.String(30)),
@@ -60,6 +64,13 @@ def upgrade() -> None:
             for column in columns:
                 if column.server_default is not None:
                     b.alter_column(column.name, server_default=None)
+    with op.batch_alter_table("search_queries", schema=None) as b:
+        b.create_check_constraint(
+            op.f("ck_search_queries_state"), "state IN ('sent', 'done', 'no_answer')"
+        )
+        b.create_index(
+            "uq_search_queries_cycle", ["provider", "cycle", "page", "query"], unique=True
+        )
 
 
 def downgrade() -> None:
@@ -67,6 +78,9 @@ def downgrade() -> None:
         "UPDATE link_policies SET stated_policy = 'not_mentioned' WHERE stated_policy = 'mixed'"
     )
     _allow_stated(_STATED.format(""))
+    with op.batch_alter_table("search_queries", schema=None) as b:
+        b.drop_index("uq_search_queries_cycle")
+        b.drop_constraint(op.f("ck_search_queries_state"), type_="check")
     for table, columns in _COLUMNS.items():
         with op.batch_alter_table(table, schema=None) as b:
             for column in reversed(columns):

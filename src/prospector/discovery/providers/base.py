@@ -33,6 +33,10 @@ class RateLimitedError(SearchProviderError):
     """Still rate-limited after all retries."""
 
 
+class NoAnswerError(SearchProviderError):
+    """Sent, but no answer came back: it may have been charged."""
+
+
 class FatalProviderError(SearchProviderError):
     """Continuing would be pointless (bad key, no credits): stop the whole run."""
 
