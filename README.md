@@ -138,6 +138,8 @@ npm --prefix web ci && npm --prefix web run build
 uv run prospector dashboard
 ```
 
+![Sites, with one site opened (demo data)](docs/screenshots/sites-panel-dark.png)
+
 | Screen | What it is for |
 |---|---|
 | Overview | The current run with Pause, Resume and Stop; how many sites are at each step; what needs you |

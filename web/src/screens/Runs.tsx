@@ -208,7 +208,7 @@ export function RunPage() {
     ["Started", fullDate(run.started_at)],
     ["Duration", <Elapsed key="e" run={run} />],
     ["Started by", [run.requested_by, SOURCES[run.source] ?? run.source].filter(Boolean).join(", ")],
-    ["Niches", run.niches.join(", ") || "Chosen sites"],
+    ["Niches", run.niches.join(", ") || (["recrawl", "retry"].includes(run.source) ? "Chosen sites" : "Not recorded")],
     ["Searches", run.searches_used ? `${num(run.searches_used)}${run.cost_usd ? `, ${money(run.cost_usd)}` : ""}` : "0"],
     ["Site limit", run.site_limit ? num(run.site_limit) : "None"],
     ["Run ID", <code key="c" className="font-mono text-meta">{run.run_id}</code>],
