@@ -6,14 +6,15 @@ Every request:
 3. is retried with exponential backoff on timeouts, 429 and 5xx, honouring Retry-After;
 4. is logged through ``log`` (-> crawl_log).
 
-Pages are capped per site (``max_pages``) and in size (``max_bytes``). Connections to
-non-public addresses are refused by the transport (see ``netguard.py``).
+Pages are capped per site (``max_pages``), in size (``max_bytes``, counted after unpacking) and
+in time. Connections to non-public addresses are refused by the transport (``netguard.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -42,6 +43,7 @@ BOT_VERSION = "1.0"
 MAX_BYTES = 3 * 1024 * 1024
 MAX_REDIRECTS = 5
 ROBOTS_RETRIES = 2
+SLOWEST = 3  # times the timeout: a page that is not complete by then is given up
 BACKOFF_BASE = 2.0  # seconds: retries wait 2, 4, 8...
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 
@@ -194,7 +196,7 @@ class Fetcher:
         for attempt in range(1, min(self.max_retries, ROBOTS_RETRIES) + 1):
             try:
                 status, body = await self._fetch_robots_once(url)
-            except httpx.HTTPError:
+            except (httpx.HTTPError, TimeoutError):
                 pass
             else:
                 if status != 429 and status < 500:
@@ -209,15 +211,18 @@ class Fetcher:
             await self.limiter.wait(self._key(current))
             started = time.monotonic()  # after the wait: the log shows when we really asked
             try:
-                async with self.client.stream(
-                    "GET",
-                    current,
-                    headers=self._headers(),
-                    timeout=self.timeout,
-                    follow_redirects=False,
-                ) as resp:
+                async with (
+                    asyncio.timeout(self.timeout * SLOWEST),
+                    self.client.stream(
+                        "GET",
+                        current,
+                        headers=self._headers(),
+                        timeout=self.timeout,
+                        follow_redirects=False,
+                    ) as resp,
+                ):
                     body = await self._read(resp, ROBOTS_MAX_BYTES)
-            except (httpx.HTTPError, PrivateAddressError) as exc:
+            except (httpx.HTTPError, PrivateAddressError, TimeoutError) as exc:
                 reason = f"{type(exc).__name__}: {exc}"[:300]
                 self.log("robots", current, "error", None, reason, self._ms(started))
                 raise
@@ -234,13 +239,32 @@ class Fetcher:
 
     @staticmethod
     async def _read(resp: httpx.Response, limit: int) -> bytes:
-        """At most ``limit`` bytes; the rest of the response is never downloaded."""
+        """At most ``limit`` bytes after unpacking; the rest is never downloaded.
+
+        Unpacked here and not by httpx, which unpacks each piece completely before it can be
+        measured, and as often as the header says: 2 KB can become gigabytes."""
+        if resp.is_stream_consumed:  # a mocked response is complete from the start
+            return resp.content[:limit]
+        header = resp.headers.get("content-encoding", "").lower()
+        codings = [c for c in (part.strip() for part in header.split(",")) if c != "identity"]
+        codings = [c for c in codings if c]
+        if len(codings) > 1 or (codings and codings[0] not in ("gzip", "x-gzip", "deflate")):
+            raise httpx.DecodingError(f"refused content-encoding: {header[:60]}")
+        unpacker = zlib.decompressobj(47) if codings else None  # 47: gzip or zlib header
         body = bytearray()
-        async for chunk in resp.aiter_bytes():
-            body.extend(chunk)
+        async for chunk in resp.aiter_raw():
+            if unpacker is None:
+                body += chunk[: limit - len(body)]
+            else:
+                try:
+                    while chunk and len(body) < limit:
+                        body += unpacker.decompress(chunk, limit - len(body))
+                        chunk = unpacker.unconsumed_tail
+                except zlib.error as exc:
+                    raise httpx.DecodingError(f"broken compression: {exc}") from None
             if len(body) >= limit:
                 break
-        return bytes(body[:limit])
+        return bytes(body)
 
     async def robots_policy(self, url: str) -> RobotsPolicy:
         """The host's rules; its Crawl-delay applies from the very next request."""
@@ -368,9 +392,16 @@ class Fetcher:
         await self.limiter.wait(self._key(url))
         started = time.monotonic()
         try:
-            async with self.client.stream(
-                "GET", url, headers=self._headers(), timeout=self.timeout, follow_redirects=False
-            ) as resp:
+            async with (
+                asyncio.timeout(self.timeout * SLOWEST),
+                self.client.stream(
+                    "GET",
+                    url,
+                    headers=self._headers(),
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                ) as resp,
+            ):
                 body = await self._read(resp, self.max_bytes + 1)
                 truncated = len(body) > self.max_bytes
                 page = FetchedPage(
@@ -385,6 +416,9 @@ class Fetcher:
         except httpx.TimeoutException:
             self.log(stage, url, "error", None, "timeout", self._ms(started))
             raise _Retryable("timeout") from None
+        except TimeoutError:  # answers, but a few bytes at a time
+            self.log(stage, url, "error", None, "too slow", self._ms(started))
+            raise _Retryable("too slow") from None
         except httpx.TransportError as exc:
             self.log(stage, url, "error", None, type(exc).__name__, self._ms(started))
             raise _Retryable(f"network error ({type(exc).__name__})") from None
@@ -408,6 +442,7 @@ class Fetcher:
             "User-Agent": self.user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
             "Accept-Language": "en;q=0.9,*;q=0.5",
+            "Accept-Encoding": "gzip, deflate",  # what _read unpacks
         }
 
     @staticmethod
