@@ -103,7 +103,7 @@ export function SitePanel({ id, onClose, focusOnOpen }: { id: number; onClose: (
         <div className="min-w-0 flex-1">
           <h2 ref={title} tabIndex={-1} className="wrap-any text-[15px] leading-6 font-semibold outline-none">{row?.domain ?? "Loading…"}</h2>
           {row && (
-            <p className="wrap-any text-meta text-text-3">
+            <p className="wrap-any line-clamp-2 text-meta text-text-3">
               {[row.site_name, row.niche ?? "No niche", site.language?.toUpperCase(), site.country].filter(Boolean).join(" · ")}
             </p>
           )}

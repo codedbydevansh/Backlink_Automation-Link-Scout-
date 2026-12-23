@@ -1,4 +1,4 @@
-import { keepPreviousData, type UseQueryResult, useQueries } from "@tanstack/react-query";
+import { type UseQueryResult, useQueries } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable, type VisibilityState } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Bookmark, Columns3, Download, FileText, Filter, Mail, Search, Trash2 } from "lucide-react";
@@ -31,7 +31,7 @@ const columns: (ColumnDef<SiteRow> & { id: string; header: string; meta: Meta })
   { id: "confidence", header: "Confidence", meta: { width: 96, grow: 0, drop: 2 }, cell: ({ row: { original: s } }) => (s.confidence === null ? null : <span className={s.needs_review ? "text-warn" : "text-text-2"}>{Math.round(s.confidence * 100)}%{s.needs_review && <span className="sr-only"> doubtful</span>}</span>) },
   { id: "pricing", header: "Pricing", meta: { width: 100, grow: 0.6, drop: 6 }, cell: ({ row: { original: s } }) => (s.pricing && s.pricing !== "not_stated" ? <span className="truncate text-text-2">{valueName("pricing", s.pricing)}</span> : quiet(s.pricing ? "Not stated" : "–")) },
   {
-    id: "contacts", header: "Contact", meta: { width: 116, grow: 0.6, drop: 3, sort: false },
+    id: "contacts", header: "Contact", meta: { width: 126, grow: 0.6, drop: 3, sort: false },
     cell: ({ row: { original: s } }) => s.contacts.length === 0 ? quiet("–") : (
       <span className="flex items-center gap-2 text-text-2">
         {s.contacts.includes("email") && <span className="flex items-center gap-1"><Mail size={12} aria-hidden className="text-text-3" />Email</span>}
@@ -140,16 +140,25 @@ export function Sites() {
   const firstChunk = Math.floor((items[0]?.index ?? 0) / CHUNK);
   const lastChunk = Math.floor((items.at(-1)?.index ?? 0) / CHUNK);
   const wanted = Array.from({ length: lastChunk - firstChunk + 1 }, (_, i) => (firstChunk + i) * CHUNK);
-  const { rows, total, error, retry } = useQueries({
+  const loaded = useQueries({
     combine: joinPages,
     queries: wanted.map((offset) => ({
       queryKey: ["sites", key, offset],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         ok(http.GET("/api/sites", { signal, params: { query: { ...query, sort, order, limit: CHUNK, offset } as object } })),
-      placeholderData: keepPreviousData,
       staleTime: 5_000,
     })),
   });
+  // While nothing of the visible part is there yet: after a jump, the list keeps its length;
+  // after a new filter, the old rows stay until the new ones arrive.
+  const last = useRef<{ key: string; rows: Map<number, SiteRow>; total: number } | null>(null);
+  const { error, retry } = loaded;
+  const waiting = loaded.total === undefined && !error ? last.current : null;
+  const total = loaded.total ?? waiting?.total;
+  const rows = waiting && waiting.key !== key ? waiting.rows : loaded.rows;
+  useEffect(() => {
+    if (loaded.total !== undefined) last.current = { key, rows: loaded.rows, total: loaded.total };
+  }, [key, loaded]);
   useEffect(() => {
     if (total !== undefined) setLength(total);
   }, [total]);

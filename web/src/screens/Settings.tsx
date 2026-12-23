@@ -122,6 +122,15 @@ function Seeds() {
   );
 }
 
+/** The schedule is in UTC; nobody should have to convert that in their head. */
+function localTime(utc: string) {
+  const [h, m] = utc.split(":").map(Number);
+  if (h === undefined || m === undefined || Number.isNaN(h + m)) return undefined;
+  const at = new Date();
+  at.setUTCHours(h, m, 0, 0);
+  return `That is ${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} for you.`;
+}
+
 const flat = (c: Config, name: string) => ({
   name, niches: c.niches, footprints: c.footprints, blocklist: c.blocklist,
   ...Object.fromEntries(NUMBERS.map(([s, k]) => [`${s}.${k}`, String(c[s][k])])),
@@ -189,7 +198,7 @@ function Form({ saved }: { saved: SettingsOut }) {
         <Group title="Crawling" hint="robots.txt is always followed. That cannot be switched off.">{numbers("crawl")}</Group>
         <Group title="Schedule" hint="Starts one run a day by itself, within the search budget. The scheduler service must be running.">
           <div className="flex items-center gap-2"><Switch id="schedule" checked={draft["schedule.enabled"] as boolean} onChange={(on) => set("schedule.enabled", on)} /><label htmlFor="schedule" className="text-text">Run every day</label></div>
-          <Field label="Time" htmlFor="run_at" hint="On this computer's clock."><Input id="run_at" type="time" className="max-w-32" disabled={!draft["schedule.enabled"]} value={String(draft["schedule.run_at"])} onChange={(e) => set("schedule.run_at", e.target.value)} /></Field>
+          <Field label="Time (UTC)" htmlFor="run_at" hint={localTime(String(draft["schedule.run_at"]))}><Input id="run_at" type="time" className="max-w-32" disabled={!draft["schedule.enabled"]} value={String(draft["schedule.run_at"])} onChange={(e) => set("schedule.run_at", e.target.value)} /></Field>
         </Group>
         <Group title="Keys" hint="Keys live in the .env file on the server. They are never sent to this page.">
           <dl>

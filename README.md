@@ -43,11 +43,13 @@ Docker; the commands run on your computer (Windows, macOS or Linux) or in Docker
 
 ```bash
 python -m pip install uv
-uv sync                                  # add --extra browser / sheets / dashboard as needed
+uv sync                                  # add --extra browser / sheets as needed
 cp config.example.yaml config.yaml
-docker compose up -d --build             # Postgres, Redis, migrations, 4 workers, scheduler, backup
-uv run prospector stats
+docker compose up -d --build             # everything: database, workers, dashboard, backup
 ```
+
+Then open **http://localhost:8700**. That is the dashboard; everything below can also be done
+with the commands.
 
 The **scheduler** starts too but does nothing until you switch it on in the dashboard's Settings
 (or with `schedule.enabled` in `config.yaml`), because a daily run costs searches.
@@ -77,7 +79,6 @@ Optional extras:
 |---|---|---|
 | `browser` | Playwright, for sites that only render with JavaScript | Docker: `PROSPECTOR_TARGET=playwright` in `.env`, then `docker compose up -d --build` |
 | `sheets` | gspread: seed list from / export to Google Sheets | `uv sync --extra sheets` |
-| `dashboard` | Streamlit dashboard | `uv sync --extra dashboard` |
 
 Ollama, Google Sheets, Sentry and webhooks are off until you configure them; nothing needs them.
 
@@ -94,6 +95,9 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 | `SENTRY_DSN` | no | Error reporting (no personal data or local variables are sent). |
 | `ALERT_WEBHOOK_URL` | no | Discord or Slack webhook (https only) for run summaries and error-rate alerts. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | no | Service-account JSON for Sheets (default `~/.config/gspread/service_account.json`). |
+| `DASHBOARD_PORT` | no | The dashboard's port on this computer when it runs in Docker (8700). |
+| `DASHBOARD_PASSWORD` | no | Login for the dashboard. Required before it may listen on any address other than 127.0.0.1. |
+| `DASHBOARD_ALLOWED_HOSTS` | no | Extra host names (comma separated) under which the dashboard may be opened, e.g. `seo-box.lan`. |
 | `LOG_FORMAT` / `LOG_LEVEL` | no | `json` (default) or `console`; `DEBUG`…`ERROR`. |
 
 ### `config.yaml` (behaviour; validated at start-up)
@@ -118,8 +122,59 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 | `seed_csv` / `google_sheet_id` | `seeds.csv` / none | Your own candidate sites (one `domain` column) |
 | `schedule.run_at` | `02:00` | Daily job time (UTC) for the `scheduler` service |
 
+Most of these can also be changed on the dashboard's Settings page. Those changes are kept in
+the database, on top of `config.yaml`, and the commands and workers use them too.
+
 A mistake stops the program with the exact key and reason, e.g.
 `crawl.max_delay (1) must be >= crawl.min_delay (2)`.
+
+## Dashboard
+
+`docker compose up -d --build` starts it with everything else, at http://localhost:8700. To run
+it without Docker, build the page once and start the server (Postgres and Redis must be up):
+
+```bash
+npm --prefix web ci && npm --prefix web run build
+uv run prospector dashboard
+```
+
+| Screen | What it is for |
+|---|---|
+| Overview | The current run with Pause, Resume and Stop; how many sites are at each step; what needs you |
+| Sites | All sites: search, filter, sort, select, export exactly what you see. A click opens the evidence, guidelines and contacts next to the list |
+| Review | Doubtful labels, one at a time: `1` dofollow, `2` nofollow, `3` mixed, `4` unknown, `S` skip, `Z` undo |
+| Runs | Every run, its live log, and failures by cause with a retry for the temporary ones |
+| Settings | Niches, footprints, blocklist, limits, schedule, search budget, your own list of sites |
+
+`Ctrl K` finds sites and commands on every screen; `?` lists the shortcuts.
+
+- **Before a run starts** you see how many searches it will use and how many are left. A run that
+  would go over the budget cannot be started. Only one run can be active.
+- **Pause**: workers finish the site they are on, then wait. Resume goes on from there; searches
+  that were paid for are not repeated. **Stop**: workers stop after the page they are on, the
+  finished sites are kept, and the others wait for the next run.
+- **A label you set by hand stays.** If a later crawl disagrees, the site comes back to Review.
+- A worker without a sign of life for 60 seconds is shown as offline. If none is left, the run
+  fails with a message instead of running for ever, and can be resumed.
+- Every action is written to `audit_log`, with the name from Settings, the old and the new value.
+
+**Security.** The dashboard listens on 127.0.0.1 only. It refuses to start on another address
+unless `DASHBOARD_PASSWORD` is set. It answers only to known host names, and changes something
+only when the request comes from its own page. API keys are shown as "Configured" or "Missing",
+never sent. There is no button or address for sending messages, submitting forms or ignoring
+robots.txt.
+
+**Demo data.** To try it without touching your data:
+
+```bash
+uv run prospector seed-demo              # 10,000 made-up .example sites, in a database of their own
+uv run prospector dashboard --demo --port 8701
+```
+
+**Working on the page** (`web/`): run `uv run prospector dashboard --demo`, then
+`npm --prefix web run dev` and open http://localhost:5173; all base components are at
+`/dev/components`. After a change to the API, regenerate its types:
+`uv run python -m prospector.dashboard.openapi web/openapi.json && npm --prefix web run types`.
 
 ## CLI
 
@@ -141,7 +196,9 @@ All commands accept `--config path/to/config.yaml` (default: `$PROSPECTOR_CONFIG
 | `prospector review --domain site.com --set dofollow --note "checked 3 posts"` | Non-interactive review of one site (or `--confirm` the current label). A reviewed label is never overwritten by a later crawl. |
 | `prospector export --label dofollow --min-confidence 0.7 --out leads.csv` | One row per crawled site with contacts joined. Also `--niche`; `--out -` writes to stdout; `--sheet` also replaces the `Leads` tab of the Google Sheet (never the first tab). |
 | `prospector stats` | Counts by status, niche and label; contacts; review queue; searches this month; last run. |
-| `prospector dashboard [--port 8501]` | Streamlit dashboard on localhost: counts, lead search, review queue. |
+| `prospector pause` / `prospector stop` | Pause or stop the active run, like the buttons on the dashboard. `run --resume` goes on after a pause. |
+| `prospector dashboard [--port 8700] [--demo]` | The dashboard, on this computer only. |
+| `prospector seed-demo [--sites 10000]` | Fill a separate demo database with made-up sites. |
 | `prospector scheduler [--once]` | Daily job: purge old contacts → discover → queue a crawl run. `--once` runs it now and exits (for host cron or Airflow). |
 | `prospector purge-old-contacts --months 12 [--dry-run]` | Data retention: delete contact details not found again in the last N calendar months. |
 | `prospector metrics [--port 9100] [--addr 127.0.0.1]` | Prometheus `/metrics`: pages fetched, errors, sites per status, labels, queue length, dead letters, review queue. |
@@ -258,6 +315,7 @@ docker compose run --rm app export --label dofollow --out /exports/leads.csv   #
 |---|---|
 | `postgres`, `redis` | Data and queue (Redis persists jobs to disk) |
 | `migrate` | Runs `init-db` once before the others start |
+| `dashboard` | The control dashboard on `127.0.0.1:8700` |
 | `worker` | 4 workers by default (`WORKERS=8 docker compose up -d`) |
 | `scheduler` | Daily purge → discover → crawl run at `schedule.run_at` UTC |
 | `app` | Prometheus metrics on `127.0.0.1:9100`; also the container for one-off commands |
@@ -291,8 +349,13 @@ By default the database tests use SQLite and fakeredis. Set `TEST_DATABASE_URL` 
 is emptied). CI does both.
 
 `uv run pytest -m docker -s` starts a separate Docker stack with fake sites, kills a worker in
-the middle of a site, resumes the run, and checks the 2 s delay in `crawl_log`. Build the
-image first: `docker compose build app`.
+the middle of a site, resumes the run, and checks the 2 s delay in `crawl_log`. It also starts,
+pauses, resumes and stops a run in a real browser, and kills all workers to see that the
+dashboard notices. Build the image first: `docker compose build app`, and for the browser part
+`npm --prefix web ci` and `npx --prefix web playwright install --only-shell chromium`.
+
+`npm --prefix web run test:e2e -- --project=demo` checks the page itself against the demo
+dashboard: keyboard use, accessibility in both themes, speed with 10,000 sites, all states.
 
 ### End-to-end test with the gold set
 
@@ -336,7 +399,7 @@ runs and CI.
 | `failed` sites | `prospector retry-failed`; `crawl_log` has each error. |
 | Wrong label | `prospector review --domain site.com --set nofollow --note "…"`. Reviews survive re-crawls. |
 | `Workers do not run on Windows` | Intended: they need Linux. Use `docker compose up -d worker`; every other command works on Windows. |
-| `port is already allocated` | Set another `POSTGRES_PORT` / `REDIS_PORT` in `.env`, and the same port in `DATABASE_URL` / `REDIS_URL`. |
+| `port is already allocated` | Set another `POSTGRES_PORT` / `REDIS_PORT` / `DASHBOARD_PORT` in `.env`, and the same port in `DATABASE_URL` / `REDIS_URL`. |
 | Want readable logs | `LOG_FORMAT=console` in `.env`. |
 | `export --sheet` refuses | It never writes the first tab: set `leads_worksheet` to another tab name. |
 
@@ -364,10 +427,12 @@ src/prospector/
   extractors/         site info, guidelines, contacts, articles, summariser
   classifier/         stated, observed and final link policy
   storage/            SQLAlchemy models, repositories, review queue, migrations runner
-  outputs/            leads, CSV, Google Sheet sync, stats, dashboard
+  outputs/            the site list and its filters, leads, CSV, Google Sheet sync, stats
+  dashboard/          the dashboard's API, live updates, security checks
   observability/      JSON logs, metrics, Sentry, webhook alerts
   scheduler.py        daily job
   smoke.py            smoke-test command and its limits
+web/                  the dashboard's page (React, TypeScript)
 migrations/           Alembic versions
 scripts/              backup.sh, backup-cron.sh
 tests/unit/           unit tests;  tests/e2e/  offline, Docker and gold-set tests

@@ -319,8 +319,9 @@ def test_backup_rejects_bad_retention(tmp_path: Path) -> None:
 def test_dockerfile_is_safe() -> None:
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     stages = [line.split()[-1] for line in text.splitlines() if line.startswith("FROM ")]
-    assert stages == ["base", "builder", "builder-browser", "runtime", "playwright", "app"]
+    assert stages == ["base", "web", "builder", "builder-browser", "runtime", "playwright", "app"]
     assert stages[-1] == "app"  # default target
+    assert "npm ci" in text  # exactly the locked frontend packages
     assert text.count("USER app") == 2  # both runnable targets drop root
     assert "uv sync --frozen --no-dev" in text  # reproducible, no dev tools
     assert "COPY . " not in text and ".env" not in text.replace(".env.example", "")
@@ -331,17 +332,23 @@ def test_dockerfile_is_safe() -> None:
 def test_compose_services() -> None:
     data = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     services = data["services"]
-    assert set(services) == {"postgres", "redis", "migrate", "app", "worker", "scheduler", "backup"}
+    assert set(services) == {
+        "postgres", "redis", "migrate", "app", "dashboard", "worker", "scheduler", "backup",
+    }  # fmt: skip
     assert services["worker"]["command"] == ["worker"]
     assert services["scheduler"]["command"] == ["scheduler"]
     assert services["migrate"]["command"] == ["init-db"]
-    for name in ("app", "worker", "scheduler"):
+    for name in ("app", "dashboard", "worker", "scheduler"):
         deps = services[name]["depends_on"]
         assert deps["migrate"]["condition"] == "service_completed_successfully"
     # nothing published beyond localhost
     for svc in services.values():
         for port in svc.get("ports", []):
             assert port.startswith("127.0.0.1:"), port
+    # without a login, the dashboard may only be there because its port is a local one
+    flagged = [n for n, s in services.items()
+               if "DASHBOARD_PUBLISHED_LOCALLY" in (s.get("environment") or {})]  # fmt: skip
+    assert flagged == ["dashboard"] and len(services["dashboard"]["ports"]) == 1
     assert services["backup"]["entrypoint"] == ["sh", "/scripts/backup-cron.sh"]
 
 
@@ -352,7 +359,7 @@ def test_ci_workflow() -> None:
     assert "uv sync --frozen" in test_steps
     docker = wf["jobs"]["docker"]
     assert docker["if"].startswith("github.ref == 'refs/heads/main'")
-    assert docker["needs"] == "test"
+    assert docker["needs"] == ["test", "web"]
     assert all(s.get("with", {}).get("push", False) is False for s in docker["steps"])
     assert wf["permissions"] == {"contents": "read"}
 

@@ -35,7 +35,7 @@ export const onControl = (event: KeyboardEvent) =>
   event.target instanceof HTMLElement && event.target.closest("button, a, [role=checkbox], [role=switch]") !== null;
 
 export const SHORTCUTS: [group: string, keys: [key: string, what: string][]][] = [
-  ["Everywhere", [["Ctrl K", "Search and commands"], ["/", "Search this list"], ["?", "Show this list"], ["Esc", "Close"]]],
+  ["Everywhere", [["Ctrl K", "Commands"], ["/", "Search the list"], ["?", "Show this list"], ["Esc", "Close"]]],
   ["Lists", [["J", "Next row"], ["K", "Previous row"], ["Enter", "Open"], ["X", "Select row"]]],
   ["Review", [["1", "Dofollow"], ["2", "Nofollow"], ["3", "Mixed"], ["4", "Unknown"], ["S", "Skip"], ["Z", "Undo"]]],
 ];

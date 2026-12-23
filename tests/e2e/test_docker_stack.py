@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,7 @@ from tests.e2e.fake_sites import EXPECTED, host_map
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.docker
+DASHBOARD = "http://127.0.0.1:8799"  # published by docker-compose.test.yml
 
 GAPS = """
 SELECT coalesce(min(gap), 999) FROM (
@@ -48,18 +52,80 @@ def sql(query: str) -> str:
     return compose("exec", "-T", "postgres", "psql", "-U", "test", "-At", "-c", query).strip()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def stack():
-    compose("down", "-v")
+    compose("down", "-v", "-t", "1")
     compose("up", "-d", "--scale", "worker=3")
-    yield
-    compose("down", "-v")
-
-
-def test_killed_worker_resume_and_delays(stack) -> None:
     cli("init-db")
     # seeds only: no search provider is involved
     compose("exec", "-T", "app", "python", "-c", _LOAD_SEEDS)
+    yield
+    compose("down", "-v", "-t", "1")
+
+
+def api(path: str, body: dict | None = None) -> dict:
+    """The dashboard's API, called the way its own page does."""
+    headers = {"Origin": DASHBOARD, "X-Waypost": "1", "Content-Type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(DASHBOARD + path, data=data, headers=headers)
+    with urllib.request.urlopen(request, timeout=20) as answer:
+        return json.load(answer)
+
+
+def wait_for(what: str, check, seconds: float):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if result := check():
+            return result
+        time.sleep(1)
+    raise AssertionError(f"not within {seconds:.0f} s: {what}; {json.dumps(api('/api/overview'))}")
+
+
+@pytest.mark.skipif(not (ROOT / "web" / "node_modules").is_dir(), reason="npm ci in web/ first")
+def test_start_pause_resume_stop_in_the_browser(stack) -> None:
+    npx = shutil.which("npx")
+    cmd = [npx, "playwright", "test", "--project=stack"]
+    env = {**os.environ, "WAYPOST_STACK_URL": DASHBOARD}
+    done = subprocess.run(
+        cmd, cwd=ROOT / "web", env=env, capture_output=True, text=True, encoding="utf-8"
+    )
+    print(done.stdout[-3000:])
+    assert done.returncode == 0, done.stdout[-6000:]
+    assert sql("SELECT count(*) FROM search_queries") == "0"  # not one search
+    # the CLI reports the same numbers as the page
+    shown, stats = api("/api/overview"), cli("stats")
+    stored = shown["pipeline"]["stored"]
+    assert re.search(rf"crawled\s+{stored}\b", stats), stats
+
+
+def test_all_workers_die_and_the_run_goes_on_later(stack) -> None:
+    run_id = api("/api/runs", {"niches": ["web development"], "pages": 0})["run_id"]
+    wait_for("a site in work", lambda: api("/api/overview")["run"]["crawling"], 30)
+    workers = compose("ps", "-q", "worker").split()
+    subprocess.run(["docker", "kill", *workers], check=True, capture_output=True)
+
+    # shown as offline, and the run does not stay "running" for ever
+    def noticed() -> dict | None:
+        now = api("/api/overview")
+        down = now["workers"] and not any(w["online"] for w in now["workers"])
+        return now if down and now["run"]["status"] == "failed" else None
+
+    now = wait_for("offline workers and a failed run", noticed, 120)
+    assert now["run"]["can_resume"] and "No worker was online" in now["run"]["message"]
+    assert any(a["kind"] == "workers" for a in now["attention"])
+
+    compose("up", "-d", "--scale", "worker=3", "worker")
+    assert api(f"/api/runs/{run_id}/resume", {})["status"] == "running"
+    wait_for("the end", lambda: api("/api/overview")["run"]["status"] == "completed", 150)
+    statuses = dict(r.split("|") for r in sql("SELECT domain, status FROM websites").splitlines())
+    assert statuses == {d: want.status for d, want in EXPECTED.items()}
+    # markup in a real crawled title arrives as text
+    site = api("/api/sites?q=dofollow-garden")["rows"][0]["id"]
+    titles = [a["title"] for a in api(f"/api/sites/{site}")["articles"]]
+    assert titles and all("<script>window.hacked=1</script>" in t for t in titles)
+
+
+def test_killed_worker_resume_and_delays(stack) -> None:
     cli("run", "--workers", "0")
 
     # wait until a site is half done, then kill the worker that has it

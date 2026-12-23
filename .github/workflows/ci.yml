@@ -51,9 +51,43 @@ jobs:
       - name: Compose file
         run: docker compose config --quiet
 
+  web:
+    runs-on: ubuntu-latest
+    services:  # for the demo database; the demo never uses the queue
+      postgres:
+        image: postgres:16-alpine
+        env: {POSTGRES_USER: test, POSTGRES_PASSWORD: test, POSTGRES_DB: test}
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql+psycopg://test:test@localhost:5432/test
+      REDIS_URL: redis://localhost:6379/0
+      PROSPECTOR_CONFIG: ${{ github.workspace }}/config.example.yaml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json}
+      - uses: astral-sh/setup-uv@v5
+        with: {version: "0.14.0", enable-cache: true}
+      - run: uv sync --frozen
+      - run: npm --prefix web ci
+      - name: Build (with type check)
+        run: npm --prefix web run build
+      - name: Page in a real browser, with demo data
+        working-directory: web
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          uv run --project .. prospector seed-demo
+          uv run --project .. prospector dashboard --demo &
+          curl --retry 30 --retry-connrefused --retry-delay 1 -s http://127.0.0.1:8700/api/health
+          npx playwright test --project=demo --workers=1
+
   docker:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: test
+    needs: [test, web]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +108,8 @@ jobs:
         run: |
           docker tag backlink-prospector:ci backlink-prospector:app
           pipx install uv==0.14.0
+          npm --prefix web ci
+          (cd web && npx playwright install --with-deps --only-shell chromium)
           uv run --frozen pytest -m docker
       - name: Build Playwright image
         uses: docker/build-push-action@v6

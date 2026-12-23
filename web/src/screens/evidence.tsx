@@ -59,7 +59,7 @@ function ArticleItem({ article, startOpen }: { article: Article; startOpen: bool
         className="press flex min-h-9 w-full items-center gap-2 rounded-control py-1.5 text-left hover:bg-hover"
       >
         <ChevronRight size={13} aria-hidden className={cx("press shrink-0 text-text-3", open && "rotate-90")} />
-        <span className="wrap-any min-w-0 flex-1 text-text">{article.title || withoutScheme(article.url)}</span>
+        <span className={cx("wrap-any min-w-0 flex-1 text-text", !open && "line-clamp-2")}>{article.title || withoutScheme(article.url)}</span>
         <span className="shrink-0 pr-1 text-meta text-text-3">
           {seen ? [article.followed && `${article.followed} followed`, article.not_followed && `${article.not_followed} nofollow`].filter(Boolean).join(", ") : "No outside links"}
         </span>

@@ -1,12 +1,12 @@
 # Throwaway stack for tests/e2e/test_docker_stack.py: real PostgreSQL, Redis and forking
-# Linux workers, with fake sites instead of the internet. Own project name, no published
-# ports, no volumes: it cannot touch the real data.
+# Linux workers, with fake sites instead of the internet. Own project name and no volumes: it
+# cannot touch the real data. Only the dashboard has a port, on this computer, for the browser.
 name: prospector-test
 
 x-app: &app
   image: backlink-prospector:app
   working_dir: /workspace
-  environment:
+  environment: &environment
     PROSPECTOR_ENV: test
     PROSPECTOR_TEST_HOSTS: ${PROSPECTOR_TEST_HOSTS:-}
     PROSPECTOR_CONFIG: /tests/e2e/docker_config.yaml
@@ -37,6 +37,16 @@ services:
   worker:
     <<: *app
     command: ["worker"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  dashboard:
+    <<: *app
+    command: ["dashboard", "--host", "0.0.0.0", "--port", "8700"]
+    environment:
+      <<: *environment
+      DASHBOARD_PUBLISHED_LOCALLY: "true"
+    ports: ["127.0.0.1:8799:8700"]
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}

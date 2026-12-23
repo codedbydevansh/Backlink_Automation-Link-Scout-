@@ -105,8 +105,10 @@ function Sidebar() {
 }
 
 function ConnectionLost() {
-  const { state, at } = connection.use();
+  const { state, at: heard } = connection.use();
+  const { dataUpdatedAt } = useOverview();
   if (state !== "lost") return null;
+  const at = heard ?? (dataUpdatedAt || null); // never connected, but the page itself was loaded
   return (
     <div role="status" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line bg-hover px-4 py-1 text-text-2">
       <WifiOff size={13} aria-hidden className="shrink-0 text-warn" />
