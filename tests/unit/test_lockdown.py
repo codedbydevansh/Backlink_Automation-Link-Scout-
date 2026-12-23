@@ -3,6 +3,7 @@ passwords. What the containers can really do is checked in tests/e2e/test_docker
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -122,3 +123,14 @@ def test_make_secrets_starts_from_nothing_and_respects_other_servers(tmp_path, k
     file.write_text("".join(f"{k}={v}\n" for k, v in mine.items()), encoding="utf-8")
     values, _ = make_secrets(kind, file)
     assert {k: values[k] for k in mine} == mine
+
+
+def test_the_browser_needs_no_special_rights() -> None:
+    text = (ROOT / "docker-compose.browser.yml").read_text(encoding="utf-8")
+    services = yaml.safe_load(text)["services"]
+    assert set(services) == {"worker"}
+    assert not {"privileged", "cap_add"} & set(services["worker"])
+    assert services["worker"]["security_opt"] == ["seccomp:./deploy/chromium-seccomp.json"]
+    profile = json.loads((ROOT / "deploy" / "chromium-seccomp.json").read_text(encoding="utf-8"))
+    blocked = {n for rule in profile["syscalls"] for n in rule["names"]}
+    assert {"mount", "bpf", "ptrace", "keyctl", "setns", "kexec_load", "io_uring_setup"} <= blocked

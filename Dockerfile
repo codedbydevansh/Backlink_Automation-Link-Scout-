@@ -58,7 +58,9 @@ FROM runtime AS playwright
 COPY --from=builder-browser /app/.venv /app/.venv
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 # system libraries + Chromium (needs root), then drop privileges
-RUN playwright install --with-deps chromium \
+# libatomic1: Playwright's own Node needs it and the slim image does not have it
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
 USER app

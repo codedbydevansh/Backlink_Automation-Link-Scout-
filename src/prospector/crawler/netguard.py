@@ -125,13 +125,3 @@ def guarded_transport() -> httpx.AsyncHTTPTransport:
         network_backend=GuardedBackend(),
     )
     return transport
-
-
-async def is_public_url(url: str) -> bool:
-    """For the browser, which makes its own connections."""
-    parts = httpx.URL(url)
-    try:
-        await resolve_public(parts.host, parts.port or 443)
-    except (PrivateAddressError, httpcore.ConnectError):
-        return False
-    return True

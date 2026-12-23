@@ -2,16 +2,19 @@
 
 Playwright is an optional extra (``uv sync --extra browser`` + ``playwright install
 chromium``). The renderer only *navigates* (GET) and reads the DOM: it never clicks,
-types or submits anything. Page scripts are held to the same rules: requests other than GET
-and requests to non-public addresses are blocked.
+types or submits anything. Page scripts are held to the same rules: only GET, and only
+through :class:`GuardProxy`, which connects to public addresses only. The browser runs in
+Chromium's own sandbox; where that is not possible, pages are not rendered.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 
+from prospector.crawler.guard_proxy import GuardProxy
 from prospector.crawler.html import soup_of
-from prospector.crawler.netguard import is_public_url
+from prospector.domain_utils import is_same_site
 
 MIN_TEXT_CHARS = 300
 _SHELL_MARKERS = re.compile(
@@ -36,14 +39,25 @@ def looks_js_rendered(html: str) -> bool:
     return scripts >= 3 or (text_len < 50 and scripts >= 1)
 
 
-async def guard_route(route) -> None:
-    """Playwright route handler: only GET, only http(s), only public addresses."""
-    request = route.request
-    allowed = request.method == "GET" and request.url.startswith(("http://", "https://"))
-    if allowed and await is_public_url(request.url):
-        await route.continue_()
-    else:
-        await route.abort()
+MAX_HTML = 5 * 1024 * 1024  # characters; like the crawler's own limit for a page
+# what a page needs to build its text; frames are never read
+_NEEDED = {"script", "xhr", "fetch"}
+_BROWSER_ARGS = (
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",  # no way around the proxy
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-quic",
+)
+
+
+class RenderError(Exception):
+    """The page could not be rendered safely; the caller keeps the page as it was."""
+
+
+def allowed_request(url: str, method: str, kind: str, page_url: str) -> bool:
+    """The page itself, once, and the scripts and data it needs."""
+    if method != "GET" or not url.startswith(("http://", "https://")):
+        return False
+    return kind in _NEEDED or (kind == "document" and url == page_url)
 
 
 class PlaywrightRenderer:
@@ -51,7 +65,7 @@ class PlaywrightRenderer:
 
     def __init__(self, user_agent: str, timeout_s: float = 30) -> None:
         self.user_agent = user_agent
-        self.timeout_ms = int(timeout_s * 1000)
+        self.timeout = timeout_s
 
     @staticmethod
     def available() -> bool:
@@ -62,17 +76,67 @@ class PlaywrightRenderer:
         return True
 
     async def render(self, url: str) -> str | None:
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError:
+        if not self.available():
             return None
+        try:
+            async with asyncio.timeout(self.timeout * 2), GuardProxy(self.timeout) as proxy:
+                return await self._render(url, proxy)
+        except TimeoutError:
+            raise RenderError("took too long") from None
+
+    async def _render(self, url: str, proxy: GuardProxy) -> str:
+        from playwright.async_api import async_playwright
+
+        page_url = url.partition("#")[0]
+
+        documents = 0
+
+        async def guard(route) -> None:
+            nonlocal documents
+            request = route.request
+            kind = request.resource_type
+            documents += kind == "document"
+            first = kind != "document" or documents == 1  # no frames, no windows, no moving on
+            if first and allowed_request(request.url, request.method, kind, page_url):
+                await route.continue_()
+            else:
+                await route.abort()
+
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True)
+            browser = await pw.chromium.launch(
+                headless=True,
+                chromium_sandbox=True,  # fails instead of running without
+                proxy={"server": proxy.url, "bypass": "<-loopback>"},  # not even for localhost
+                args=list(_BROWSER_ARGS),
+            )
             try:
-                context = await browser.new_context(user_agent=self.user_agent)
-                await context.route("**/*", guard_route)
+                context = await browser.new_context(
+                    user_agent=self.user_agent, accept_downloads=False, service_workers="block"
+                )
+                await context.route("**/*", guard)
+                await context.route_web_socket(re.compile(""), lambda socket: socket.close())
                 page = await context.new_page()
-                await page.goto(url, wait_until="networkidle", timeout=self.timeout_ms)
-                return await page.content()
+                await page.goto(page_url, wait_until="networkidle", timeout=self.timeout * 1000)
+                if not is_same_site(page.url, url):
+                    raise RenderError("the page moved to another site")
+                return await self._html(context, page)
             finally:
                 await browser.close()
+
+    @staticmethod
+    async def _html(context, page) -> str:
+        """The finished page, cut in the browser. Asked in a world of its own, where the
+        page's scripts cannot replace the functions used here."""
+        cdp = await context.new_cdp_session(page)
+        frame = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+        world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame})
+        answer = await cdp.send(
+            "Runtime.evaluate",
+            {
+                "expression": f"document.documentElement.outerHTML.slice(0, {MAX_HTML})",
+                "contextId": world["executionContextId"],
+                "returnByValue": True,
+                "timeout": 10_000,
+            },
+        )
+        return str(answer["result"].get("value", ""))

@@ -84,7 +84,7 @@ Optional extras:
 
 | Extra | Adds | Install |
 |---|---|---|
-| `browser` | Playwright, for sites that only render with JavaScript | Docker: `PROSPECTOR_TARGET=playwright` in `.env`, then `docker compose up -d --build` |
+| `browser` | Playwright, for sites that only render with JavaScript | Docker: see [`docker-compose.browser.yml`](docker-compose.browser.yml) |
 | `sheets` | gspread: seed list from / export to Google Sheets | `uv sync --extra sheets` |
 
 Ollama, Google Sheets, Sentry and webhooks are off until you configure them; nothing needs them.
@@ -338,8 +338,10 @@ docker compose run --rm cli export --label dofollow --out /exports/leads.csv   #
 - Each container gets only the keys it needs, cannot change its own files, has no special
   rights and limited memory (`WORKER_MEMORY`, 1g per worker). After changing `config.yaml` run
   `docker compose restart`.
-- For JavaScript rendering, build the Playwright image:
-  `PROSPECTOR_TARGET=playwright docker compose up -d --build`.
+- For sites that need JavaScript, add the browser to the workers:
+  `docker compose -f docker-compose.yml -f docker-compose.browser.yml up -d --build`. The
+  browser reaches public addresses only and runs in Chromium's own sandbox. If the server does
+  not allow that sandbox (some hardened Linux systems), such pages stay unrendered.
 - To reach Ollama on the host, set `OLLAMA_URL=http://host.docker.internal:11434`.
 - Take a backup now: `docker compose exec backup sh /scripts/backup.sh`
 - Restore a backup into a second database, to check it without touching the real one:

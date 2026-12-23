@@ -1,0 +1,19 @@
+# Adds a browser to the workers, for sites that show their text only with JavaScript:
+#   docker compose -f docker-compose.yml -f docker-compose.browser.yml up -d --build
+# To keep it on, put this line into .env (on Linux and macOS with ":" instead of ";"):
+#   COMPOSE_FILE=docker-compose.yml;docker-compose.browser.yml
+#
+# Chromium shuts each page into a sandbox of its own, which Docker's normal rules do not
+# allow. The profile below allows exactly that. Without it no page is rendered: the worker
+# never starts Chromium without its sandbox.
+services:
+  worker:
+    build:
+      target: playwright
+    image: backlink-prospector:playwright
+    security_opt: ["seccomp:./deploy/chromium-seccomp.json"]
+    environment:
+      HOME: /tmp  # Chromium wants to write there
+    shm_size: 256m
+    mem_limit: ${WORKER_MEMORY:-2g}
+    pids_limit: 600

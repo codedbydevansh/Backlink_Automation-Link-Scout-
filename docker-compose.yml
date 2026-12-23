@@ -16,8 +16,8 @@
 x-app: &app
   build:
     context: .
-    target: ${PROSPECTOR_TARGET:-app}  # "playwright" for JS-rendered sites
-  image: backlink-prospector:${PROSPECTOR_TARGET:-app}
+    target: app  # for JS-rendered sites see docker-compose.browser.yml
+  image: backlink-prospector:app
   environment: &environment
     DATABASE_URL: postgresql+psycopg://prospector_app:${POSTGRES_PASSWORD:?missing in .env - run scripts/make-secrets}@postgres:5432/prospector
     REDIS_URL: redis://:${REDIS_PASSWORD:?missing in .env - run scripts/make-secrets}@redis:6379/0

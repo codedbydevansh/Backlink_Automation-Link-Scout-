@@ -34,7 +34,11 @@ jobs:
           version: "0.14.0"
           enable-cache: true
       - name: Install
-        run: uv sync --frozen --python ${{ matrix.python }}
+        run: |
+          uv sync --frozen --python ${{ matrix.python }} --extra browser
+          uv run playwright install --with-deps --only-shell chromium
+          # Ubuntu 24.04 blocks the sandbox that the tests insist on
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Ruff
         run: |
           uv run ruff check .
@@ -52,6 +56,7 @@ jobs:
         run: |
           sh scripts/make-secrets.sh
           docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.browser.yml config --quiet
 
   web:
     runs-on: ubuntu-latest

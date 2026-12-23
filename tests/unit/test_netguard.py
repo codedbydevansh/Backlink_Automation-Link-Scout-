@@ -119,30 +119,17 @@ async def test_unknown_host_is_an_ordinary_network_error(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("method", "url", "allowed"),
+    ("method", "url", "kind", "allowed"),
     [
-        ("GET", "https://site.com/app.js", True),
-        ("POST", "https://site.com/collect", False),
-        ("GET", "http://127.0.0.1/", False),
-        ("GET", "file:///etc/passwd", False),
+        ("GET", "https://site.com/page/", "document", True),
+        ("GET", "https://site.com/app.js", "script", True),
+        ("GET", "https://api.site.com/text", "fetch", True),
+        ("POST", "https://site.com/collect", "fetch", False),
+        ("GET", "https://site.com/other/", "document", False),  # a page we did not ask for
+        ("GET", "https://site.com/photo.jpg", "image", False),
+        ("GET", "file:///etc/passwd", "document", False),
     ],
 )
-async def test_browser_requests_follow_the_same_rules(monkeypatch, method, url, allowed) -> None:
-    async def is_public(target: str) -> bool:
-        return "127.0.0.1" not in target
-
-    monkeypatch.setattr(js_fallback, "is_public_url", is_public)
-
-    class Route:
-        outcome = None
-        request = type("Request", (), {"method": method, "url": url})()
-
-        async def continue_(self) -> None:
-            self.outcome = True
-
-        async def abort(self) -> None:
-            self.outcome = False
-
-    route = Route()
-    await js_fallback.guard_route(route)
-    assert route.outcome is allowed
+def test_browser_requests_follow_the_same_rules(method, url, kind, allowed) -> None:
+    """GuardProxy checks the addresses behind them: tests/hostile/test_browser.py"""
+    assert js_fallback.allowed_request(url, method, kind, "https://site.com/page/") is allowed
