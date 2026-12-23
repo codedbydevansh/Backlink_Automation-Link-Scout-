@@ -1,65 +1,100 @@
 # Backlink prospector: full stack.
+#   sh scripts/make-secrets.sh                once: creates the passwords in .env
+#   (Windows: powershell -ExecutionPolicy Bypass -File scripts\make-secrets.ps1)
 #   docker compose up -d --build              postgres, redis, migrations, dashboard, workers,
 #                                             scheduler, metrics (app) and daily backups
 #   then open http://localhost:8700           the dashboard
-#   docker compose run --rm app discover --niche "digital marketing"
-#   docker compose run --rm app export --label dofollow --out /exports/leads.csv
-#   docker compose run --rm app review
-# Local development only needs:  docker compose up -d postgres redis
+#   docker compose run --rm cli discover --niche "digital marketing"
+#   docker compose run --rm cli export --label dofollow --out /exports/leads.csv
+#   docker compose run --rm cli review
+# Local development only needs:  docker compose up -d redis db-setup
 #
-# The project folder is mounted read-only at /workspace (config.yaml, seeds.csv);
-# exports go to ./exports, backups to ./backups, smoke-test files to ./data (all
-# git-ignored). Secrets come from .env.
+# Every service gets only what it needs. The workers read pages written by strangers, so they
+# see neither .env nor the project folder, only config.yaml and their own keys. Exports go to
+# ./exports, backups to ./backups, page copies to ./data (all git-ignored).
 
 x-app: &app
   build:
     context: .
     target: ${PROSPECTOR_TARGET:-app}  # "playwright" for JS-rendered sites
   image: backlink-prospector:${PROSPECTOR_TARGET:-app}
-  env_file:
-    - path: .env
-      required: false  # without it, only the defaults below apply
   environment: &environment
-    DATABASE_URL: postgresql+psycopg://prospector:${POSTGRES_PASSWORD:-prospector}@postgres:5432/prospector
-    REDIS_URL: redis://redis:6379/0
+    DATABASE_URL: postgresql+psycopg://prospector_app:${POSTGRES_PASSWORD:?missing in .env - run scripts/make-secrets}@postgres:5432/prospector
+    REDIS_URL: redis://:${REDIS_PASSWORD:?missing in .env - run scripts/make-secrets}@redis:6379/0
     PROSPECTOR_DATA_DIR: /data
-  volumes:
-    - .:/workspace:ro
-    - ./exports:/exports
-    - ./data:/data
-  extra_hosts:
-    - "host.docker.internal:host-gateway"  # OLLAMA_URL=http://host.docker.internal:11434
+    LOG_FORMAT: ${LOG_FORMAT:-json}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    SENTRY_DSN: ${SENTRY_DSN:-}
+  volumes: &config
+    - &config-file
+      type: bind
+      source: ./config.yaml
+      target: /workspace/config.yaml
+      read_only: true
+      bind: {create_host_path: false}  # a missing file is an error, not an empty folder
+  # a program that gets out of hand can use this container and nothing else
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 512m
+  pids_limit: 200
   restart: unless-stopped
 
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: prospector
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prospector}
+      POSTGRES_USER: prospector  # the administrator; only db-setup uses it
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing in .env - run scripts/make-secrets}
       POSTGRES_DB: prospector
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"  # not 5432: often taken by another Postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - pgsocket:/var/run/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U prospector"]
+      # by address: during its first start the server answers on the socket only
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U prospector"]
       interval: 5s
       retries: 10
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
+
+  db-setup:  # gives the application a user of its own that cannot leave the database
+    image: postgres:16-alpine
+    user: postgres
+    entrypoint: ["sh", "/scripts/db-setup.sh"]
+    environment:
+      APP_PASSWORD: ${POSTGRES_PASSWORD:?missing in .env - run scripts/make-secrets}
+    volumes:
+      - ./scripts/db-setup.sh:/scripts/db-setup.sh:ro
+      - pgsocket:/var/run/postgresql
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]  # queued jobs survive a restart
+    # queued jobs survive a restart; nobody gets in without the password
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?missing in .env - run scripts/make-secrets}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?missing in .env - run scripts/make-secrets}
     ports:
       # below 49152: Windows reserves changing blocks of the ports above that
       - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     volumes:
       - redisdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       retries: 10
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
   migrate:
@@ -67,17 +102,15 @@ services:
     command: ["init-db"]
     restart: "no"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
 
-  app:
+  app:  # numbers for Prometheus
     <<: *app
     command: ["metrics", "--addr", "0.0.0.0", "--port", "9100"]
     ports:
-      - "127.0.0.1:9100:9100"  # Prometheus scrape target
+      - "127.0.0.1:9100:9100"
     depends_on: &ready
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
       migrate:
@@ -91,6 +124,15 @@ services:
       # True only because the port below is published on 127.0.0.1. If you change that
       # address, remove this line and set DASHBOARD_PASSWORD in .env.
       DASHBOARD_PUBLISHED_LOCALLY: "true"
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_ALLOWED_HOSTS: ${DASHBOARD_ALLOWED_HOSTS:-}
+      USER_AGENT_CONTACT_EMAIL: ${USER_AGENT_CONTACT_EMAIL:-}
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      # it only shows whether these are set, so it gets a word instead of the key
+      SERPAPI_KEY: ${SERPAPI_KEY:+configured}
+      DATAFORSEO_LOGIN: ${DATAFORSEO_LOGIN:+configured}
+      DATAFORSEO_PASSWORD: ${DATAFORSEO_PASSWORD:+configured}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:+configured}
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8700}:8700"
     healthcheck:
@@ -102,6 +144,20 @@ services:
   worker:
     <<: *app
     command: ["worker"]
+    environment: &worker-environment
+      <<: *environment
+      USER_AGENT_CONTACT_EMAIL: ${USER_AGENT_CONTACT_EMAIL:-}
+      SERPAPI_KEY: ${SERPAPI_KEY:-}
+      DATAFORSEO_LOGIN: ${DATAFORSEO_LOGIN:-}
+      DATAFORSEO_PASSWORD: ${DATAFORSEO_PASSWORD:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      OLLAMA_URL: ${OLLAMA_URL:-}
+    volumes:
+      - *config-file
+      - ./data:/data
+    extra_hosts: &ollama
+      - "host.docker.internal:host-gateway"  # OLLAMA_URL=http://host.docker.internal:11434
+    mem_limit: ${WORKER_MEMORY:-1g}  # per worker; a page that needs more ends its own site only
     deploy:
       replicas: ${WORKERS:-4}
     stop_grace_period: 60s  # let a worker finish its current site
@@ -110,6 +166,25 @@ services:
   scheduler:
     <<: *app
     command: ["scheduler"]
+    environment: *worker-environment
+    volumes:
+      - *config-file
+      - ./data:/data
+    depends_on: *ready
+
+  cli:  # one command at a time: docker compose run --rm cli stats
+    <<: *app
+    profiles: [cli]
+    environment:
+      <<: *worker-environment
+      GOOGLE_SERVICE_ACCOUNT_FILE: ${GOOGLE_SERVICE_ACCOUNT_FILE:-}
+    volumes:
+      - .:/workspace:ro
+      - ./exports:/exports
+      - ./data:/data
+    extra_hosts: *ollama
+    mem_limit: 1g
+    restart: "no"
     depends_on: *ready
 
   backup:
@@ -117,8 +192,8 @@ services:
     entrypoint: ["sh", "/scripts/backup-cron.sh"]
     environment:
       PGHOST: postgres
-      PGUSER: prospector
-      PGPASSWORD: ${POSTGRES_PASSWORD:-prospector}
+      PGUSER: prospector_app
+      PGPASSWORD: ${POSTGRES_PASSWORD:?missing in .env - run scripts/make-secrets}
       PGDATABASE: prospector
       BACKUP_DIR: /backups
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
@@ -126,11 +201,13 @@ services:
     volumes:
       - ./scripts:/scripts:ro
       - ./backups:/backups
+    security_opt: ["no-new-privileges:true"]
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
   pgdata:
+  pgsocket:
   redisdata:

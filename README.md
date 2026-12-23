@@ -45,6 +45,7 @@ Docker; the commands run on your computer (Windows, macOS or Linux) or in Docker
 python -m pip install uv
 uv sync                                  # add --extra browser / sheets as needed
 cp config.example.yaml config.yaml
+sh scripts/make-secrets.sh               # creates .env with new passwords; Windows: see below
 docker compose up -d --build             # everything: database, workers, dashboard, backup
 ```
 
@@ -54,17 +55,23 @@ with the commands.
 The **scheduler** starts too but does nothing until you switch it on in the dashboard's Settings
 (or with `schedule.enabled` in `config.yaml`), because a daily run costs searches.
 
-Before the first `docker compose up`, create a file called `.env` next to `docker-compose.yml`:
+`make-secrets` writes `.env`, next to `docker-compose.yml`, with random passwords for the
+database and Redis. Existing lines stay and nothing is shown. On Windows:
+`powershell -ExecutionPolicy Bypass -File scripts\make-secrets.ps1`. Then add three lines
+yourself:
 
 ```ini
-DATABASE_URL=postgresql+psycopg://prospector:prospector@localhost:55432/prospector
-REDIS_URL=redis://localhost:16379/0
 USER_AGENT_CONTACT_EMAIL=
 DATAFORSEO_LOGIN=
 DATAFORSEO_PASSWORD=
 ```
 
-Fill in the last three lines. Every other variable is optional; all of them are listed below.
+Every other variable is optional; all of them are listed below.
+
+**Updating from a version without these passwords:** wait until no run is active, run
+`make-secrets` once, then `docker compose up -d --build`. The data stays. Afterwards the
+database user is `prospector_app`; the old user `prospector` can only be used inside the
+container (`docker compose exec postgres psql -U prospector`).
 
 Then prove the setup with one small live run. It has hard limits (3 searches in total, 5 sites,
 8 pages per site); the first run spends 1 search and repeats are free:
@@ -86,8 +93,9 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 
 | Variable | Required | What it is |
 |---|---|---|
-| `DATABASE_URL` | yes | `postgresql+psycopg://prospector:prospector@localhost:55432/prospector` for the Docker database. Change the port with `POSTGRES_PORT` (and `REDIS_PORT`) |
-| `REDIS_URL` | yes | `redis://localhost:16379/0` (the port `docker-compose.yml` opens) |
+| `POSTGRES_PASSWORD`, `REDIS_PASSWORD` | yes | Created by `make-secrets`. If you choose your own, use only letters and digits, then run it again so that the two addresses below match |
+| `DATABASE_URL` | yes | Written by `make-secrets`: the Docker database as commands on this computer reach it. Change the port with `POSTGRES_PORT` (and `REDIS_PORT`) and run `make-secrets` again |
+| `REDIS_URL` | yes | The same for Redis |
 | `USER_AGENT_CONTACT_EMAIL` | to crawl | Put in the User-Agent (`ProspectorBot/1.0 (+contact: you@…)`) so site owners can reach you. Crawling refuses to start without it. |
 | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | for `discover` | API login and API password from [app.dataforseo.com/api-access](https://app.dataforseo.com/api-access). The API password is generated for you; it is not your account password. Needed when `search.provider: dataforseo`. |
 | `SERPAPI_KEY` | for `discover` | Instead of the above, when `search.provider: serpapi`. From [serpapi.com/manage-api-key](https://serpapi.com/manage-api-key). |
@@ -310,27 +318,32 @@ The budget guard and the "already searched this month" cache work for any provid
 ```bash
 cp config.example.yaml config.yaml   # and create .env, see Setup
 docker compose up -d --build
-docker compose run --rm app stats
-docker compose run --rm app export --label dofollow --out /exports/leads.csv   # -> ./exports/
+docker compose run --rm cli stats
+docker compose run --rm cli export --label dofollow --out /exports/leads.csv   # -> ./exports/
 ```
 
 | Service | Role |
 |---|---|
 | `postgres`, `redis` | Data and queue (Redis persists jobs to disk) |
+| `db-setup` | Gives the application a database user of its own, which cannot do anything on the server |
 | `migrate` | Runs `init-db` once before the others start |
 | `dashboard` | The control dashboard on `127.0.0.1:8700` |
 | `worker` | 4 workers by default (`WORKERS=8 docker compose up -d`) |
 | `scheduler` | Daily purge → discover → crawl run at `schedule.run_at` UTC |
-| `app` | Prometheus metrics on `127.0.0.1:9100`; also the container for one-off commands |
+| `app` | Prometheus metrics on `127.0.0.1:9100` |
+| `cli` | One-off commands: `docker compose run --rm cli …`. The only one that sees the project folder |
 | `backup` | Daily `pg_dump` at 03:30 UTC into `./backups`, verified, 14 days kept |
 
 - Ports are bound to localhost only.
+- Each container gets only the keys it needs, cannot change its own files, has no special
+  rights and limited memory (`WORKER_MEMORY`, 1g per worker). After changing `config.yaml` run
+  `docker compose restart`.
 - For JavaScript rendering, build the Playwright image:
   `PROSPECTOR_TARGET=playwright docker compose up -d --build`.
 - To reach Ollama on the host, set `OLLAMA_URL=http://host.docker.internal:11434`.
 - Take a backup now: `docker compose exec backup sh /scripts/backup.sh`
 - Restore a backup into a second database, to check it without touching the real one:
-  `docker compose exec postgres createdb -U prospector restore_check`, then
+  `docker compose exec postgres createdb -U prospector -O prospector_app restore_check`, then
   `docker compose exec backup pg_restore --no-owner -d restore_check /backups/prospector-<stamp>.dump`.
   To replace the real data, use `--clean --if-exists -d prospector` instead.
 
@@ -390,7 +403,8 @@ runs and CI.
 |---|---|
 | `DATABASE_URL: Field required` or another config error at start-up | Create `.env` as shown in Setup. The message names the bad key. |
 | `USER_AGENT_CONTACT_EMAIL is not set; refusing to crawl` | Set it in `.env`. It is required for polite crawling. |
-| `Cannot connect to the database` / `Cannot connect to Redis` | `docker compose up -d postgres redis`; check the URLs in `.env`. |
+| `Cannot connect to the database` / `Cannot connect to Redis` | `docker compose up -d redis db-setup`; check the URLs in `.env`. |
+| `required variable POSTGRES_PASSWORD is missing` / `password authentication failed` | Run `scripts/make-secrets` (see Setup), then `docker compose up -d`. |
 | `Run … is not finished` | `prospector run --resume`, or `--abandon-previous` to start over. |
 | Discovery reports `budget this month: 250/250` and sends nothing | Wait for next month or raise `search.monthly_budget`. Already-run queries are cached, not re-billed. |
 | `DataForSEO refused the login` / `SerpAPI rejected the API key` | Check `.env`. For DataForSEO use the API password from the API Access page, and verify the account first. Discovery stops instead of burning retries. |

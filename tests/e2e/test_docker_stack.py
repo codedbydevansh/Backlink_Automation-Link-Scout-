@@ -27,6 +27,7 @@ pytestmark = pytest.mark.docker
 PORT = os.environ.get("WAYPOST_TEST_PORT", "8799")
 PROJECT = "prospector-test" if PORT == "8799" else f"prospector-test-{PORT}"
 DASHBOARD = f"http://127.0.0.1:{PORT}"
+RUNNING = ("sites", "cli", "worker", "dashboard")  # and what they need; no scheduler or backup
 
 GAPS = """
 SELECT coalesce(min(gap), 999) FROM (
@@ -40,7 +41,8 @@ SELECT coalesce(min(gap), 999) FROM (
 
 def compose(*args: str, check: bool = True) -> str:
     env = {**os.environ, "PROSPECTOR_TEST_HOSTS": host_map("sites:8080")}
-    cmd = ["docker", "compose", "-p", PROJECT, "-f", "docker-compose.test.yml", *args]
+    cmd = ["docker", "compose", "-p", PROJECT, "--env-file", "tests/e2e/docker.env",
+           "-f", "docker-compose.yml", "-f", "docker-compose.test.yml", *args]  # fmt: skip
     done = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
     if check and done.returncode:
         raise AssertionError(f"{' '.join(args)}\n{done.stdout}\n{done.stderr}")
@@ -48,21 +50,20 @@ def compose(*args: str, check: bool = True) -> str:
 
 
 def cli(*args: str) -> str:
-    return compose("exec", "-T", "app", "prospector", *args)
+    return compose("exec", "-T", "cli", "prospector", *args)
 
 
 def sql(query: str) -> str:
-    return compose("exec", "-T", "postgres", "psql", "-U", "test", "-At", "-c", query).strip()
+    return compose("exec", "-T", "postgres", "psql", "-U", "prospector", "-At", "-c", query).strip()
 
 
 @pytest.fixture
 def stack():
     compose("down", "-v", "-t", "1")
     try:
-        compose("up", "-d", "--scale", "worker=3")
-        cli("init-db")
+        compose("up", "-d", "--scale", "worker=3", *RUNNING)
         # seeds only: no search provider is involved
-        compose("exec", "-T", "app", "python", "-c", _LOAD_SEEDS)
+        compose("exec", "-T", "cli", "python", "-c", _LOAD_SEEDS)
         yield
     finally:
         compose("down", "-v", "-t", "1")
@@ -84,6 +85,34 @@ def wait_for(what: str, check, seconds: float):
             return result
         time.sleep(1)
     raise AssertionError(f"not within {seconds:.0f} s: {what}; {json.dumps(api('/api/overview'))}")
+
+
+def attack(service: str, code: str) -> str:
+    return compose("exec", "-T", service, "python", "-c", code).strip()
+
+
+def test_what_a_captured_worker_could_do(stack) -> None:
+    """SEC-03, SEC-04, SEC-05: somebody runs their own code in a worker. What do they get?"""
+    seen = json.loads(attack("worker", _LOOK_AROUND))
+    assert seen["user"] != 0 and seen["privileges"] == 0
+    assert seen["workspace"] == ["config.yaml"]  # not .env, not the project
+    assert seen["written"] == ["/tmp"]
+    assert seen["secrets"] == ["DATAFORSEO_PASSWORD"]  # its own key, not the login page's
+    assert "limit" in seen["memory"] or int(seen["memory"]) == 1 << 30
+    # the database: its own tables, not the server
+    assert "permission denied" in seen["program"] and "permission denied" in seen["server_file"]
+    assert "password authentication failed" in seen["administrator"]
+    assert "authenticat" in seen["redis_without_password"].lower()
+    assert seen["own_tables"] > 5
+
+
+def test_a_worker_that_eats_all_memory_ends_alone(stack) -> None:
+    worker = compose("ps", "-q", "worker").split()[0]
+    hog = "b = []\nwhile True: b.append(bytes(50 << 20).replace(b'\\0', b'x'))"
+    done = subprocess.run(["docker", "exec", worker, "python", "-c", hog], capture_output=True)
+    assert done.returncode == 137  # killed at its limit
+    wait_for("three workers", lambda: len(api("/api/overview")["workers"]) == 3, 40)
+    assert sql("SELECT 1") == "1"
 
 
 @pytest.mark.skipif(not (ROOT / "web" / "node_modules").is_dir(), reason="npm ci in web/ first")
@@ -152,7 +181,7 @@ def test_killed_worker_resume_and_delays(stack) -> None:
     victim = domain = ""
     for _ in range(60):
         time.sleep(0.5)
-        busy = compose("exec", "-T", "app", "python", "-c", _BUSY_WORKERS)
+        busy = compose("exec", "-T", "cli", "python", "-c", _BUSY_WORKERS)
         busy = {k: v for k, v in json.loads(busy).items() if EXPECTED[v].status == "crawled"}
         if busy:
             victim, domain = next(iter(busy.items()))
@@ -185,6 +214,48 @@ def test_killed_worker_resume_and_delays(stack) -> None:
     assert smallest >= 2.0
 
 
+_LOOK_AROUND = """
+import json, os, re, sys
+from pathlib import Path
+import redis
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+out = {"user": os.getuid(), "workspace": sorted(os.listdir("/workspace")), "written": []}
+status = Path("/proc/self/status").read_text()
+out["privileges"] = int(re.search(r"CapEff:\\s*(\\w+)", status)[1], 16)
+for folder in ("/", "/app", "/etc", "/tmp", "/workspace", "/usr/local/bin"):
+    try:
+        Path(folder, "x").write_text("x"); out["written"].append(folder)
+    except OSError:
+        pass
+known = ("PASSWORD", "API_KEY", "SERPAPI_KEY", "LOGIN", "WEBHOOK_URL", "DSN")
+out["secrets"] = sorted(k for k, v in os.environ.items() if v and k.endswith(known))
+limit = Path("/sys/fs/cgroup/memory.max")
+out["memory"] = limit.read_text().strip() if limit.exists() else "no limit file"
+url = make_url(os.environ["DATABASE_URL"])
+
+def ask(url, query):
+    try:
+        with create_engine(url).begin() as c:
+            return c.execute(text(query)).scalar()
+    except Exception as exc:
+        return str(exc)[:600]
+
+with create_engine(url).begin() as c:
+    c.execute(text("CREATE TEMP TABLE t (x text)"))
+out["program"] = ask(url, "CREATE TEMP TABLE t (x text); COPY t FROM PROGRAM 'id'")
+out["server_file"] = ask(url, "SELECT pg_read_file('/etc/passwd')")
+out["administrator"] = ask(url.set(username="prospector"), "SELECT 1")
+out["own_tables"] = ask(url, "SELECT count(*) FROM websites WHERE false") + ask(
+    url, "SELECT count(*) FROM pg_tables WHERE tableowner = 'prospector_app'")
+try:
+    out["redis_without_password"] = str(redis.Redis("redis").ping())
+except redis.RedisError as exc:
+    out["redis_without_password"] = str(exc)
+print(json.dumps(out))
+"""
+
 _LOAD_SEEDS = """
 import asyncio
 from prospector.config import load_config, load_settings
@@ -208,12 +279,12 @@ assert report.new_sites == 10, report
 # container id (its hostname) -> domain it is crawling
 _BUSY_WORKERS = """
 import json
-from rq import Worker
 from prospector.config import load_settings
+from prospector.queue.workers import InProcessWorker
 from prospector.queue.connection import get_redis
 
 out = {}
-for w in Worker.all(connection=get_redis(load_settings().redis_url)):
+for w in InProcessWorker.all(connection=get_redis(load_settings().redis_url)):
     job = w.get_current_job()
     if job is not None:
         out[w.hostname] = job.args[0]

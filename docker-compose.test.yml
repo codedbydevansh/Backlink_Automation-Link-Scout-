@@ -1,58 +1,52 @@
-# Throwaway stack for tests/e2e/test_docker_stack.py: real PostgreSQL, Redis and forking
-# Linux workers, with fake sites instead of the internet. Own project name and no volumes: it
-# cannot touch the real data. Only the dashboard has a port, on this computer, for the browser.
+# Laid over docker-compose.yml by tests/e2e/test_docker_stack.py: the real stack with its real
+# passwords, users and locks, but fake sites instead of the internet. Own project name, so own
+# volumes: it cannot touch the real data. Passwords come from tests/e2e/docker.env, never from
+# .env. Only the dashboard has a port, on this computer, for the browser.
 name: prospector-test
 
-x-app: &app
-  image: backlink-prospector:app
-  working_dir: /workspace
+x-test: &test
+  image: ${PROSPECTOR_TEST_IMAGE:-backlink-prospector:app}
   environment: &environment
     PROSPECTOR_ENV: test
     PROSPECTOR_TEST_HOSTS: ${PROSPECTOR_TEST_HOSTS:-}
-    PROSPECTOR_CONFIG: /tests/e2e/docker_config.yaml
-    DATABASE_URL: postgresql+psycopg://test:test@postgres:5432/test
-    REDIS_URL: redis://redis:6379/0
-    USER_AGENT_CONTACT_EMAIL: ops@example.org
-  volumes:
-    - ./tests:/tests:ro
+  volumes: &config
+    - type: bind
+      source: ./tests/e2e/docker_config.yaml
+      target: /workspace/config.yaml
+      read_only: true
 
 services:
   postgres:
-    image: postgres:16-alpine
-    environment: {POSTGRES_USER: test, POSTGRES_PASSWORD: test, POSTGRES_DB: test}
-    tmpfs: [/var/lib/postgresql/data]
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "test"]
-      interval: 1s
-      retries: 60
+    ports: !reset []
+    healthcheck: {interval: 1s, retries: 60}
   redis:
-    image: redis:7-alpine
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 1s
-      retries: 60
-  sites:
-    <<: *app
-    entrypoint: ["python", "/tests/e2e/fake_sites.py", "8080"]
-  worker:
-    <<: *app
-    command: ["worker"]
-    depends_on:
-      postgres: {condition: service_healthy}
-      redis: {condition: service_healthy}
-  dashboard:
-    <<: *app
-    command: ["dashboard", "--host", "0.0.0.0", "--port", "8700"]
-    environment:
-      <<: *environment
-      DASHBOARD_PUBLISHED_LOCALLY: "true"
-    ports: ["127.0.0.1:${WAYPOST_TEST_PORT:-8799}:8700"]
-    depends_on:
-      postgres: {condition: service_healthy}
-      redis: {condition: service_healthy}
+    ports: !reset []
+    healthcheck: {interval: 1s, retries: 60}
+  migrate: *test
   app:
-    <<: *app
+    <<: *test
+    ports: !reset []
+  worker:
+    <<: *test
+    volumes: !override  # not the real ./data
+      - type: bind
+        source: ./tests/e2e/docker_config.yaml
+        target: /workspace/config.yaml
+        read_only: true
+  dashboard:
+    <<: *test
+    ports: !override ["127.0.0.1:${WAYPOST_TEST_PORT:-8799}:8700"]
+  cli:  # stays there for "exec"
+    <<: *test
+    profiles: !reset []
     entrypoint: ["sleep", "infinity"]
-    depends_on:
-      postgres: {condition: service_healthy}
-      redis: {condition: service_healthy}
+    volumes: !override
+      - ./tests:/tests:ro
+      - type: bind
+        source: ./tests/e2e/docker_config.yaml
+        target: /workspace/config.yaml
+        read_only: true
+  sites:
+    image: ${PROSPECTOR_TEST_IMAGE:-backlink-prospector:app}
+    entrypoint: ["python", "/tests/e2e/fake_sites.py", "8080"]
+    volumes: ["./tests:/tests:ro"]

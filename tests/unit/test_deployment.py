@@ -333,7 +333,8 @@ def test_compose_services() -> None:
     data = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     services = data["services"]
     assert set(services) == {
-        "postgres", "redis", "migrate", "app", "dashboard", "worker", "scheduler", "backup",
+        "postgres", "db-setup", "redis", "migrate", "app", "dashboard", "worker", "scheduler",
+        "cli", "backup",
     }  # fmt: skip
     assert services["worker"]["command"] == ["worker"]
     assert services["scheduler"]["command"] == ["scheduler"]
