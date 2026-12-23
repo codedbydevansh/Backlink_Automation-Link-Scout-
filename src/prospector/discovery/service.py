@@ -39,6 +39,14 @@ log = structlog.get_logger(__name__)
 RULED_OUT = {SiteStatus.SKIPPED.value, SiteStatus.BLOCKED.value}
 
 
+def _keep_going() -> bool:
+    return False
+
+
+def _nothing(_report: DiscoveryReport, _domains: list[str]) -> None:
+    return None
+
+
 @dataclass(frozen=True)
 class Candidate:
     value: str
@@ -99,6 +107,7 @@ class DiscoveryReport:
     blocked: int = 0
     recently_crawled: int = 0
     ruled_out: int = 0
+    interrupted: bool = False  # should_stop said so
     new_sites: int = 0
     requeued_sites: int = 0
     already_queued: int = 0
@@ -131,7 +140,13 @@ class DiscoveryService:
         *,
         run_id: str | None = None,
         clock: Callable[[], datetime] = utcnow,
+        should_stop: Callable[[], bool] = _keep_going,
+        on_page: Callable[[DiscoveryReport, list[str]], None] = _nothing,
     ) -> None:
+        """``should_stop`` is asked before every paid request. ``on_page`` gets the report so
+        far and the domains that are waiting to be crawled after each stored result page."""
+        self.should_stop = should_stop
+        self.on_page = on_page
         self.config = config
         self.factory = session_factory
         self.provider = provider
@@ -200,7 +215,9 @@ class DiscoveryService:
         candidates = [Candidate(s.value, s.niche or niche, s.source) for s in seeds]
         report.seeds_seen = len(candidates)
         with session_scope(self.factory) as s:
-            self._store(s, candidates, report)
+            waiting = self._store(s, candidates, report)
+        if waiting:
+            self.on_page(report, waiting)
         await self._search(queries, report, plan)
 
         with session_scope(self.factory) as s:
@@ -245,6 +262,9 @@ class DiscoveryService:
                     )
                     return
 
+                if self.should_stop():
+                    report.interrupted = True
+                    return
                 started = time.monotonic()
                 try:
                     result = await self.provider.search(spec.query, page)
@@ -257,14 +277,15 @@ class DiscoveryService:
                     break
                 report.requests_sent += len(result.page_counts) or 1
                 report.cost_usd += result.cost_usd
-                self.store_page(spec, page, result, report)
+                waiting = self.store_page(spec, page, result, report)
+                self.on_page(report, waiting)
                 self._log_search(spec, page, "ok", started)
                 if not result.has_more:
                     break
 
     def store_page(
         self, spec: QuerySpec, page: int, result: SearchPage, report: DiscoveryReport
-    ) -> None:
+    ) -> list[str]:
         """Record a paid search and the sites it found, together or not at all.
         Several pages from one request are recorded one by one: each was billed."""
         counts = result.page_counts or (len(result.results),)
@@ -279,7 +300,7 @@ class DiscoveryService:
                     run_at=self.clock(),
                     has_more=i < last or result.has_more,
                 )
-            self._store_results(s, spec, result, report)
+            return self._store_results(s, spec, result, report)
 
     def store_results(self, spec: QuerySpec, result: SearchPage, report: DiscoveryReport) -> None:
         """Sites from a saved response: nothing was paid, so no search is recorded."""
@@ -288,10 +309,11 @@ class DiscoveryService:
 
     def _store_results(
         self, s: Session, spec: QuerySpec, result: SearchPage, report: DiscoveryReport
-    ) -> None:
+    ) -> list[str]:
         source = f"search:{self.provider.name}"
         report.results_seen += len(result.results)
-        self._store(s, [Candidate(r.url, spec.niche, source) for r in result.results], report)
+        found = [Candidate(r.url, spec.niche, source) for r in result.results]
+        return self._store(s, found, report)
 
     def _log_search(
         self, spec: QuerySpec, page: int, status: str, started: float, error: str | None = None
@@ -316,7 +338,8 @@ class DiscoveryService:
 
     # ----------------------------------------------------------------- store
 
-    def _store(self, s: Session, candidates: list[Candidate], report: DiscoveryReport) -> None:
+    def _store(self, s: Session, candidates: list[Candidate], report: DiscoveryReport) -> list[str]:
+        """Returns the domains that now wait to be crawled."""
         unique: dict[str, Candidate] = {}
         for c in candidates:
             domain = try_normalise_domain(c.value)
@@ -329,8 +352,9 @@ class DiscoveryService:
             else:
                 unique[domain] = c
         if not unique:
-            return
+            return []
 
+        waiting: list[str] = []
         self._seen.update(unique)
         repos = Repos(s)
         recent = repos.websites.recently_crawled(
@@ -341,18 +365,22 @@ class DiscoveryService:
             if existing is None:
                 repos.websites.upsert(domain, niche=cand.niche, status=SiteStatus.NEW)
                 report.new_sites += 1
+                waiting.append(domain)
                 continue
             if not existing.niche and cand.niche:
                 repos.websites.upsert(domain, niche=cand.niche)
-            if existing.status in RULED_OUT:
+            if existing.status in RULED_OUT or existing.excluded:
                 report.ruled_out += 1
             elif domain in recent:
                 report.recently_crawled += 1
             elif existing.status == SiteStatus.NEW:
                 report.already_queued += 1
+                waiting.append(domain)
             else:
                 repos.websites.set_status(existing.id, SiteStatus.NEW, skip_reason=None)
                 report.requeued_sites += 1
+                waiting.append(domain)
+        return waiting
 
 
 def _public(report: DiscoveryReport) -> dict:

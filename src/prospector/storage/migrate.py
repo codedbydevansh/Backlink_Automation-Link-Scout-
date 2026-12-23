@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import text
+
+from prospector.storage.db import make_engine
 
 MIGRATIONS_DIR_ENV = "PROSPECTOR_MIGRATIONS_DIR"
+UPGRADE_LOCK = 7_318_204  # any number, the same everywhere
 
 
 def migrations_dir() -> Path:
@@ -38,8 +44,25 @@ def head_revision() -> str | None:
     return ScriptDirectory(str(migrations_dir())).get_current_head()
 
 
+@contextmanager
+def _one_at_a_time(database_url: str) -> Iterator[None]:
+    """``init-db`` and the dashboard may start in the same second: the second one waits, and
+    then finds nothing left to do."""
+    engine = make_engine(database_url)
+    try:
+        if engine.dialect.name != "postgresql":
+            yield
+            return
+        with engine.connect() as conn:  # closing the connection gives the lock back
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": UPGRADE_LOCK})
+            yield
+    finally:
+        engine.dispose()
+
+
 def upgrade(database_url: str, revision: str = "head") -> None:
-    command.upgrade(alembic_config(database_url), revision)
+    with _one_at_a_time(database_url):
+        command.upgrade(alembic_config(database_url), revision)
 
 
 def downgrade(database_url: str, revision: str) -> None:

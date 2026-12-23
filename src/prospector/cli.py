@@ -307,6 +307,48 @@ def run(
     _print_summary(run_summary(factory, plan.run_id))
 
 
+def _control(ctx: typer.Context, action: str, run_id: str | None) -> None:
+    """Shared by pause and stop: the same functions the dashboard calls."""
+    from prospector.queue import control
+    from prospector.queue.checkpoint import RunRepo
+    from prospector.storage.db import session_scope
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        factory = _session_factory(app_ctx)
+        conn = _redis(app_ctx)
+        with session_scope(factory) as s:
+            active = RunRepo(s).active()
+            run_id = run_id or (active.run_id if active else None)
+        if run_id is None:
+            _fail("No run is active.")
+        getattr(control, action)(factory, conn, run_id)
+        with session_scope(factory) as s:
+            status = RunRepo(s).get(run_id).status
+    except ConfigError as exc:
+        _fail(exc)
+    except (control.RunConflictError, control.RunNotFoundError) as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(f"run {run_id}: {status}")
+
+
+RunIdOpt = Annotated[str | None, typer.Option("--run-id", help="Default: the active run.")]
+
+
+@app.command()
+def pause(ctx: typer.Context, run_id: RunIdOpt = None) -> None:
+    """Pause the run: workers finish their current site and take no new one."""
+    _control(ctx, "pause", run_id)
+
+
+@app.command()
+def stop(ctx: typer.Context, run_id: RunIdOpt = None) -> None:
+    """Stop the run for good after the current page. Finished sites are kept."""
+    _control(ctx, "stop", run_id)
+
+
 @app.command("retry-failed")
 def retry_failed_cmd(
     ctx: typer.Context,
@@ -314,7 +356,7 @@ def retry_failed_cmd(
     workers: WorkersOpt = None,
 ) -> None:
     """Move dead-lettered domains back into the queue (low priority) as a new run."""
-    from prospector.queue.runner import retry_failed, run_summary
+    from prospector.queue.runner import UnfinishedRunError, retry_failed, run_summary
 
     app_ctx = _app_ctx(ctx)
     workers = _worker_count(workers, default=0)
@@ -323,7 +365,7 @@ def retry_failed_cmd(
         factory = _session_factory(app_ctx)
         conn = _redis(app_ctx)
         plan = retry_failed(factory, conn, cfg, limit=limit)
-    except ConfigError as exc:
+    except (ConfigError, UnfinishedRunError) as exc:
         _fail(exc)
     except (OperationalError, ProgrammingError) as exc:
         _db_error(exc)
@@ -588,29 +630,68 @@ def stats(ctx: typer.Context) -> None:
 @app.command()
 def dashboard(
     ctx: typer.Context,
-    port: Annotated[int, typer.Option("--port", help="Local port.")] = 8501,
+    host: Annotated[
+        str, typer.Option("--host", help="Other than 127.0.0.1 needs DASHBOARD_PASSWORD.")
+    ] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port")] = 8700,
+    demo: Annotated[
+        bool, typer.Option("--demo", help="Show the made-up data of `seed-demo` instead.")
+    ] = False,
 ) -> None:
-    """Open the Streamlit dashboard (counts, lead search, review queue) on localhost."""
-    import importlib.util
-    import subprocess
-    import sys
+    """Open the control dashboard: runs, sites, review queue, settings."""
+    import uvicorn
 
-    from prospector.outputs import dashboard as dash
+    from prospector.dashboard.app import create_app
+    from prospector.dashboard.security import check_address
+    from prospector.demo import DEMO_REDIS_DB, demo_url
+    from prospector.queue import connection
+    from prospector.storage.db import make_engine, make_session_factory
+    from prospector.storage.migrate import upgrade
 
-    if importlib.util.find_spec("streamlit") is None:
-        _fail("The dashboard needs streamlit. Run: uv sync --extra dashboard")
     app_ctx = _app_ctx(ctx)
     try:
-        app_ctx.settings  # noqa: B018 - fail fast on a missing DATABASE_URL
+        settings = app_ctx.settings
+        password = settings.dashboard_password
+        check_address(
+            host,
+            password=password.get_secret_value() if password else None,
+            published_locally=settings.dashboard_published_locally,
+        )
+        app_ctx.file_config  # validate before starting  # noqa: B018
+        url = demo_url(settings.database_url) if demo else settings.database_url
+        if not demo:
+            upgrade(url)
+        conn = connection.get_redis(settings.redis_url) if demo else _redis(app_ctx)
+        if demo:  # demo actions must never reach the real queue
+            conn = connection.get_redis(f"{settings.redis_url.rsplit('/', 1)[0]}/{DEMO_REDIS_DB}")
+        service = create_app(app_ctx, make_session_factory(make_engine(url)), conn, demo=demo)
     except ConfigError as exc:
         _fail(exc)
-    cmd = [
-        sys.executable, "-m", "streamlit", "run", dash.__file__,
-        "--server.address", "127.0.0.1", "--server.port", str(port),
-        "--browser.gatherUsageStats", "false",
-    ]  # fmt: skip
-    with _child_env(app_ctx):
-        raise typer.Exit(subprocess.call(cmd))
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(f"Dashboard: http://127.0.0.1:{port}" + ("  (demo data)" if demo else ""))
+    uvicorn.run(
+        service, host=host, port=port, access_log=False, log_level="warning", log_config=None,
+        server_header=False, timeout_graceful_shutdown=2,
+    )  # fmt: skip
+
+
+@app.command("seed-demo")
+def seed_demo_cmd(
+    ctx: typer.Context,
+    sites: Annotated[int, typer.Option("--sites", min=10, max=50_000)] = 10_000,
+) -> None:
+    """Fill a separate demo database with made-up sites (for `dashboard --demo`)."""
+    from prospector.demo import seed_demo
+
+    try:
+        url = _app_ctx(ctx).settings.database_url
+        n = seed_demo(url, sites)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(f"Demo database filled with {n:,} made-up sites. Your own data was not touched.")
 
 
 @app.command()
@@ -620,7 +701,7 @@ def scheduler(
         bool, typer.Option("--once", help="Run the daily job now and exit (for host cron).")
     ] = False,
 ) -> None:
-    """Daily job at schedule.run_at (UTC): purge old contacts, discover, queue a crawl run."""
+    """Daily job at schedule.run_at (UTC), if schedule.enabled: purge old contacts, start a run."""
     from prospector import scheduler as sched
 
     app_ctx = _app_ctx(ctx)
@@ -632,7 +713,8 @@ def scheduler(
     webhook = settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
 
     def job() -> sched.DailyReport:
-        report = sched.run_steps(sched.daily_steps(app_ctx))
+        fresh = AppContext(config_path=app_ctx.config_path)  # with the latest settings
+        report = sched.run_steps(sched.daily_steps(fresh))
         sched.notify(report, webhook)
         for line in report.message().splitlines():
             typer.echo(line)
@@ -641,9 +723,15 @@ def scheduler(
     if once:
         report = job()
         raise typer.Exit(0 if report.ok else 1)
-    typer.echo(f"Scheduler started: daily at {cfg.schedule.run_at} UTC (Ctrl+C to stop).")
+
+    def run_at() -> str | None:
+        schedule = AppContext(config_path=app_ctx.config_path).config.schedule
+        return schedule.run_at if schedule.enabled else None
+
+    state = f"daily at {cfg.schedule.run_at} UTC" if cfg.schedule.enabled else "switched off"
+    typer.echo(f"Scheduler started: {state}. Changes in Settings apply within a minute.")
     with _child_env(app_ctx):
-        sched.run_forever(job, cfg.schedule.run_at)
+        sched.run_forever(job, run_at)
 
 
 @app.command("purge-old-contacts")

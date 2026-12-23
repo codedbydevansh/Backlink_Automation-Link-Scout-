@@ -11,7 +11,6 @@ from typer.testing import CliRunner
 
 from prospector.cli import app
 from prospector.config import ConfigError
-from prospector.outputs import dashboard
 from prospector.outputs.csv_export import to_csv_text, write_csv
 from prospector.outputs.leads import COLUMNS, LeadFilter, as_table, lead_rows, safe_cell
 from prospector.outputs.sheet_sync import sync_to_sheet
@@ -273,58 +272,6 @@ def test_stats_empty_db(session) -> None:
     assert "Sites: 0" in text and "Last run" not in text
 
 
-# ----------------------------------------------------------------- dashboard
-
-
-class FakeSt:
-    """Just enough of the streamlit API to run the dashboard top to bottom."""
-
-    def __init__(self, *, save: bool = False, label: str | None = None) -> None:
-        self.calls: list[tuple] = []
-        self.save, self.label = save, label
-        self.sidebar = self
-
-    def cache_resource(self, fn):
-        return fn
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def columns(self, n):
-        return [self] * n
-
-    def tabs(self, names):
-        return [self] * len(names)
-
-    def expander(self, title):
-        self.calls.append(("expander", title))
-        return self
-
-    def selectbox(self, label, options, index=0, **kw):
-        return options[index]
-
-    def slider(self, label, lo, hi, value, step=None):
-        return value
-
-    def text_input(self, label, **kw):
-        return "spot-checked" if label == "Note" else ""
-
-    def radio(self, label, options, index=0, **kw):
-        return self.label or options[index]
-
-    def button(self, label, **kw):
-        return self.save
-
-    def __getattr__(self, name):
-        def record(*args, **kwargs):
-            self.calls.append((name, *args))
-
-        return record
-
-
 @pytest.fixture
 def file_db(tmp_path: Path, monkeypatch) -> str:
     url = f"sqlite:///{(tmp_path / 'o.db').as_posix()}"
@@ -336,28 +283,6 @@ def file_db(tmp_path: Path, monkeypatch) -> str:
     with session_scope(make_session_factory(make_engine(url))) as s:
         seed(Repos(s))
     return url
-
-
-def test_dashboard_renders(file_db) -> None:
-    st = FakeSt()
-    dashboard.main(st)
-    names = [c[0] for c in st.calls]
-    assert ("metric", "Crawled", 4) in st.calls
-    assert "download_button" in names
-    expanders = [c[1] for c in st.calls if c[0] == "expander"]
-    assert expanders[0].startswith("beta.org - mixed")
-    lead_table = next(
-        c[1] for c in st.calls if c[0] == "dataframe" and c[1] and "domain" in c[1][0]
-    )
-    assert [r["domain"] for r in lead_table] == ["alpha.com", "gamma.net", "beta.org", "delta.io"]
-
-
-def test_dashboard_saves_review(file_db) -> None:
-    dashboard.main(FakeSt(save=True, label="nofollow"))
-    with session_scope(make_session_factory(make_engine(file_db))) as s:
-        repos = Repos(s)
-        p = repos.link_policies.get(repos.websites.get("beta.org").id)
-        assert (p.final_label, p.confidence, p.review_note) == ("nofollow", 1.0, "spot-checked")
 
 
 # ----------------------------------------------------------------------- CLI
@@ -407,14 +332,3 @@ def test_cli_stats(file_db) -> None:
     result = _invoke("stats")
     assert result.exit_code == 0, result.output
     assert "Sites: 6" in result.output and "Review queue: 2" in result.output
-
-
-def test_cli_dashboard_needs_streamlit(file_db, monkeypatch) -> None:
-    import importlib.util
-
-    real = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util, "find_spec", lambda name, *a: None if name == "streamlit" else real(name)
-    )
-    result = _invoke("dashboard")
-    assert result.exit_code == 2 and "uv sync --extra dashboard" in result.output

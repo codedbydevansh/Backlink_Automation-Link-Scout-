@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 
 import pytest
 from rq.job import Job, JobStatus
+from rq.scheduler import RQScheduler
 
 from prospector.config import AppConfig, CrawlConfig, QueueConfig
 from prospector.queue import workers
@@ -37,7 +39,7 @@ from prospector.queue.runner import (
 )
 from prospector.queue.workers import drain, make_worker, next_scheduled_in
 from prospector.storage.db import make_session_factory, session_scope
-from prospector.storage.models import RunStatus
+from prospector.storage.models import RunStatus, utcnow
 from prospector.storage.repositories import Repos
 
 DOMAINS = ["alpha.com", "bad.co.in", "gamma-site.org"]
@@ -170,7 +172,7 @@ def test_run_processes_every_domain(factory, conn, wc, handler) -> None:
     assert sorted(handler.calls) == sorted(DOMAINS)
     assert set(item_states(factory, plan.run_id).values()) == {"done"}
     summary = run_summary(factory, plan.run_id)
-    assert summary["status"] == RunStatus.FINISHED and summary["total"] == 3
+    assert summary["status"] == RunStatus.COMPLETED and summary["total"] == 3
 
 
 def test_retries_then_dead_letter(factory, conn, wc, handler) -> None:
@@ -195,7 +197,7 @@ def test_retries_then_dead_letter(factory, conn, wc, handler) -> None:
         item = RunRepo(s).item(plan.run_id, site.id)
         assert item.attempts == 3
     assert Job.fetch("bad_co_in", connection=conn).meta["retry_count"] == 3
-    assert run_summary(factory, plan.run_id)["status"] == "finished"
+    assert run_summary(factory, plan.run_id)["status"] == "completed"
 
 
 def test_flaky_domain_recovers(factory, conn, wc, handler) -> None:
@@ -240,7 +242,7 @@ def test_lock_left_by_a_killed_worker_does_not_lose_the_site(factory, conn, wc, 
     conn.set(f"prospector:lock:{plan.domains[0]}", b"dead-worker", ex=1)
     work(conn)
     assert handler.calls == [plan.domains[0]]
-    assert run_summary(factory, plan.run_id)["status"] == "finished"
+    assert run_summary(factory, plan.run_id)["status"] == "completed"
 
 
 def test_live_lock_is_renewed(conn) -> None:
@@ -340,7 +342,7 @@ def test_resume_after_redis_loss(factory, conn, wc, handler) -> None:
     assert resumed.enqueued == 2
     work(conn)
     assert sorted(handler.calls) == ["bad.co.in", "gamma-site.org"]
-    assert run_summary(factory, plan.run_id)["status"] == "finished"
+    assert run_summary(factory, plan.run_id)["status"] == "completed"
 
 
 def test_resume_skips_jobs_still_queued(factory, conn, wc) -> None:
@@ -365,7 +367,7 @@ def test_unfinished_run_blocks_new_run(factory, conn, wc) -> None:
         start_run(factory, conn, wc.config)
     second = start_run(factory, conn, wc.config, abandon_previous=True)
     assert second.run_id != first.run_id
-    assert run_summary(factory, first.run_id)["status"] == "finished"
+    assert run_summary(factory, first.run_id)["status"] == "stopped"
     assert queued_job_count(conn) == 3  # old jobs dropped, new ones queued
 
 
@@ -378,7 +380,7 @@ def test_empty_run_finishes_immediately(engine, conn) -> None:
     f = make_session_factory(engine)
     plan = start_run(f, conn, make_config())
     assert plan.items == 0
-    assert run_summary(f, plan.run_id)["status"] == "finished"
+    assert run_summary(f, plan.run_id)["status"] == "completed"
 
 
 # ------------------------------------------------------------------ retry DLQ
@@ -398,7 +400,7 @@ def test_retry_failed_requeues_dead_letters(factory, conn, wc, handler) -> None:
 
     work(conn)
     assert item_states(factory, plan.run_id)["bad.co.in"] == "done"
-    assert run_summary(factory, plan.run_id)["status"] == "finished"
+    assert run_summary(factory, plan.run_id)["status"] == "completed"
 
 
 def test_success_settles_an_earlier_failure(factory, conn, wc, handler) -> None:
@@ -418,8 +420,24 @@ def test_success_settles_an_earlier_failure(factory, conn, wc, handler) -> None:
 def test_retry_failed_with_empty_dlq(factory, conn, wc) -> None:
     plan = retry_failed(factory, conn, wc.config)
     assert plan.items == 0
-    assert run_summary(factory, plan.run_id)["status"] == "finished"
+    assert run_summary(factory, plan.run_id)["status"] == "completed"
 
 
 def test_queues_are_ordered_by_priority(conn) -> None:
     assert [q.name for q in get_queues(conn)] == [HIGH, DEFAULT, LOW]
+
+
+def test_another_worker_soon_takes_over_the_retries(conn) -> None:
+    """RQ lets one worker start the due retries. When it is killed, the next one steps in."""
+    first, second = make_worker(conn, simple=True), make_worker(conn, simple=True)
+    assert second.maintenance_interval <= 60
+    for w in (first, second):
+        w.scheduler = RQScheduler(w.queues, connection=conn, interval=1)
+        w.scheduler.start = lambda: None  # only who holds the lock matters here
+    assert first.scheduler.acquire_locks() and not second.scheduler.acquire_locks()
+    for name in first.scheduler._queue_names:  # what Redis does a minute after the kill
+        conn.delete(RQScheduler.get_locking_key(name))
+    second.last_cleaned_at = utcnow() - timedelta(seconds=61)
+    assert second.should_run_maintenance_tasks
+    second.run_maintenance_tasks()
+    assert second.scheduler.acquired_locks

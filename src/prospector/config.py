@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     SecretStr,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -63,10 +64,17 @@ class Settings(BaseSettings):
     ollama_url: str | None = None
     user_agent_contact_email: str | None = None
     google_service_account_file: str | None = None
+    # the dashboard. Reachable from this computer only, unless a password is set.
+    dashboard_password: SecretStr | None = None
+    dashboard_allowed_hosts: str | None = None  # extra host names, comma separated
+    # set by docker-compose.yml: the container port is published on 127.0.0.1 only
+    dashboard_published_locally: bool = False
 
     @field_validator("*", mode="before")
     @classmethod
-    def _blank_is_none(cls, value: Any) -> Any:
+    def _blank_is_none(cls, value: Any, info: ValidationInfo) -> Any:
+        if info.field_name == "dashboard_published_locally" and not str(value).strip():
+            return False
         if isinstance(value, str) and not value.strip():
             return None
         return value
@@ -179,6 +187,7 @@ class AlertsConfig(_Strict):
 class ScheduleConfig(_Strict):
     """The docker-compose scheduler service (`prospector scheduler`)."""
 
+    enabled: bool = Field(False, description="Off by default: a daily run costs searches")
     run_at: str = Field("02:00", description="Daily start time, HH:MM UTC")
     discover: bool = Field(True, description="Run discovery before the crawl")
     purge_contacts_months: int | None = Field(12, ge=1, description="null = keep forever")
@@ -270,7 +279,7 @@ def load_settings(**overrides: Any) -> Settings:
     except ValidationError as exc:
         raise ConfigError(
             _format_validation_error("environment (.env)", exc)
-            + "\nSee .env.example for the expected variables."
+            + "\nThe README lists the expected variables (.env)."
         ) from None
 
 
@@ -327,8 +336,23 @@ class AppContext:
         return resolve_config_path(self._config_path).resolve()
 
     @cached_property
-    def config(self) -> AppConfig:
+    def file_config(self) -> AppConfig:
+        """config.yaml alone, without the changes made in the dashboard."""
         return self._config or load_config(self._config_path)
+
+    @cached_property
+    def config(self) -> AppConfig:
+        """The configuration in effect: config.yaml plus the saved dashboard changes."""
+        base = self.file_config
+        if self._config is not None:
+            return base
+        try:
+            url = self.settings.database_url
+        except ConfigError:
+            return base  # commands that need the database report this themselves
+        from prospector.storage.app_settings import config_from_database
+
+        return config_from_database(base, url)
 
     def require_search_key(self) -> SecretStr:
         """API key for the configured search provider, or a clear error."""

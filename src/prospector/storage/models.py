@@ -23,6 +23,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -129,8 +130,10 @@ class Website(Base):
     )
     skip_reason: Mapped[str | None] = mapped_column(Text)
     first_seen: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
-    last_crawled: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_crawled: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
     http_status: Mapped[int | None] = mapped_column(Integer)
+    # taken out by hand: never crawled again and hidden from lists unless asked for
+    excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     guest_post_pages: Mapped[list[GuestPostPage]] = relationship(
         back_populates="website", cascade="all, delete-orphan", passive_deletes=True
@@ -176,6 +179,8 @@ class LinkPolicy(Base):
     __table_args__ = (
         _check_in("stated_policy", StatedPolicy, "stated_policy"),
         _check_in("final_label", FinalLabel, "final_label"),
+        _check_in("auto_label", FinalLabel, "auto_label"),
+        _check_in("manual_label", FinalLabel, "manual_label"),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_range"),
     )
 
@@ -202,6 +207,12 @@ class LinkPolicy(Base):
     review_note: Mapped[str | None] = mapped_column(Text)
     # set by `prospector review`: the label is then a human decision and re-crawls keep it
     reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # What the classifier says and what a person decided are kept apart. ``final_label`` is
+    # the one in effect: manual_label if set, else auto_label.
+    auto_label: Mapped[str | None] = mapped_column(String(20))
+    auto_confidence: Mapped[float | None] = mapped_column(Float)
+    manual_label: Mapped[str | None] = mapped_column(String(20))
+    manual_by: Mapped[str | None] = mapped_column(String(100))
     classified_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
 
     website: Mapped[Website] = relationship(back_populates="link_policy")
@@ -248,6 +259,7 @@ class SampleArticle(Base):
 
 class CrawlLog(Base):
     __tablename__ = "crawl_log"
+    __table_args__ = (Index("ix_crawl_log_run", "run_id", "id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     website_id: Mapped[int | None] = mapped_column(ForeignKey("websites.id", **_FK), index=True)
@@ -261,9 +273,79 @@ class CrawlLog(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
 
 
+class AuditLog(Base):
+    """Every change a person or a schedule made: who, when, what, old and new value."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_target", "target_type", "target_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, index=True)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False)
+    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    old: Mapped[dict | None] = mapped_column(JSON)
+    new: Mapped[dict | None] = mapped_column(JSON)
+    note: Mapped[str | None] = mapped_column(Text)
+
+
+class AppSetting(Base):
+    """Settings changed in the dashboard. ``config`` holds the differences to config.yaml."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+
+class SavedView(Base):
+    """A named filter of the Sites list; ``query`` is its URL query string."""
+
+    __tablename__ = "saved_views"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+
+class WorkerHeartbeat(Base):
+    """Last sign of life of every worker. Redis forgets a dead worker; this does not."""
+
+    __tablename__ = "worker_heartbeats"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hostname: Mapped[str | None] = mapped_column(String(255))
+    seen_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    current_domain: Mapped[str | None] = mapped_column(String(253))
+
+
 class RunStatus(StrEnum):
+    QUEUED = "queued"  # requested, no worker has started it yet
     RUNNING = "running"
-    FINISHED = "finished"
+    PAUSING = "pausing"  # workers finish their current site
+    PAUSED = "paused"
+    STOPPING = "stopping"  # workers stop after their current page
+    STOPPED = "stopped"
+    COMPLETED = "completed"
+    FAILED = "failed"  # e.g. no worker left; can be resumed
+
+
+# At most one run may be in one of these states (partial unique index on crawl_runs)
+ACTIVE_RUN_STATES = (
+    RunStatus.QUEUED.value,
+    RunStatus.RUNNING.value,
+    RunStatus.PAUSING.value,
+    RunStatus.PAUSED.value,
+    RunStatus.STOPPING.value,
+)
+
+
+class RunPhase(StrEnum):
+    DISCOVERY = "discovery"  # searching; found sites are already crawled meanwhile
+    CRAWL = "crawl"
 
 
 class ItemState(StrEnum):
@@ -272,6 +354,7 @@ class ItemState(StrEnum):
     RETRYING = "retrying"  # failed, scheduled for another attempt
     DONE = "done"
     DEAD = "dead"  # gave up; see dead_letters
+    STOPPED = "stopped"  # the run was stopped first; the site waits for the next run
 
 
 UNFINISHED_STATES = (ItemState.PENDING.value, ItemState.RUNNING.value, ItemState.RETRYING.value)
@@ -281,7 +364,17 @@ class CrawlRun(Base):
     """One `prospector run`. Its items are the checkpoint for `run --resume`."""
 
     __tablename__ = "crawl_runs"
-    __table_args__ = (_check_in("status", RunStatus, "status"),)
+    __table_args__ = (
+        _check_in("status", RunStatus, "status"),
+        _check_in("phase", RunPhase, "phase"),
+        Index(
+            "uq_crawl_runs_one_active",
+            text("(1)"),
+            unique=True,
+            postgresql_where=text(f"status IN {ACTIVE_RUN_STATES!r}"),
+            sqlite_where=text(f"status IN {ACTIVE_RUN_STATES!r}"),
+        ),
+    )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=RunStatus.RUNNING.value)
@@ -292,6 +385,17 @@ class CrawlRun(Base):
     max_pages: Mapped[int | None] = mapped_column(Integer)
     # keep a copy of every fetched page, to check the extracted facts by hand
     save_pages: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    phase: Mapped[str] = mapped_column(String(20), nullable=False, default=RunPhase.CRAWL.value)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="cli")
+    requested_by: Mapped[str | None] = mapped_column(String(100))
+    niches: Mapped[list[str] | None] = mapped_column(JSON)
+    pages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # per query; 0 = none
+    site_limit: Mapped[int | None] = mapped_column(Integer)
+    searches_planned: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    searches_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    message: Mapped[str | None] = mapped_column(Text)  # why it stopped, or what was left out
+    state_changed_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
 
 
 class RunItem(Base):
@@ -310,6 +414,8 @@ class RunItem(Base):
         String(20), nullable=False, default=ItemState.PENDING.value, index=True
     )
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # how this run ended for the site: crawled, skipped or failed (a later run may differ)
+    outcome: Mapped[str | None] = mapped_column(String(20))
     last_error: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow

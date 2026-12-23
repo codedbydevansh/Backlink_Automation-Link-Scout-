@@ -22,10 +22,11 @@ from prospector.observability.sentry import _scrub, init_sentry
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.enqueue import enqueue_domain
 from prospector.queue.jobs import PermanentError, WorkerContext, set_worker_context
+from prospector.queue.run_state import settle
 from prospector.queue.runner import start_run
 from prospector.queue.workers import make_worker
 from prospector.storage.db import make_session_factory, session_scope
-from prospector.storage.models import CrawlLog
+from prospector.storage.models import CrawlLog, RunStatus
 from prospector.storage.repositories import Repos
 
 DISCORD = "https://discord.com/api/webhooks/123/secret-token"
@@ -37,6 +38,8 @@ SLACK = "https://hooks.slack.com/services/T0/B0/secret"
 
 @pytest.fixture
 def log_stream():
+    # a queue worker run by an earlier test leaves its own log level behind
+    logging.getLogger("rq.worker").setLevel(logging.NOTSET)
     stream = io.StringIO()
     configure_logging("json", "INFO", stream=stream)
     yield stream
@@ -287,15 +290,13 @@ def test_no_alerts_without_webhook(engine, conn) -> None:
     assert len(respx.calls) == 0
 
 
-def test_close_if_done_is_atomic(engine, conn) -> None:
+def test_a_run_completes_exactly_once(engine, conn) -> None:
+    """The "run finished" alert depends on it."""
     wc = _setup(engine, conn, Handler())
     with session_scope(wc.session_factory) as s:
-        run = RunRepo(s).create()
-        run_id = run.run_id
-    with session_scope(wc.session_factory) as s:
-        assert RunRepo(s).close_if_done(run_id) is True
-    with session_scope(wc.session_factory) as s:
-        assert RunRepo(s).close_if_done(run_id) is False  # second caller: already closed
+        run_id = RunRepo(s).create().run_id
+    assert settle(wc.session_factory, conn, run_id) == RunStatus.COMPLETED
+    assert settle(wc.session_factory, conn, run_id) is None  # second caller: already closed
 
 
 def test_retrying_job_is_logged(engine, conn) -> None:

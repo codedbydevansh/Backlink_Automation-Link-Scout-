@@ -45,11 +45,16 @@ def collect_stats(
 ) -> Stats:
     st = Stats(search_budget=search_budget)
     st.sites_by_status = dict(
-        session.execute(select(Website.status, func.count()).group_by(Website.status)).all()
+        session.execute(
+            select(Website.status, func.count())
+            .where(Website.excluded.is_(False))
+            .group_by(Website.status)
+        ).all()
     )
     for niche, label, n in session.execute(
         select(Website.niche, LinkPolicy.final_label, func.count())
         .join(LinkPolicy, LinkPolicy.website_id == Website.id)
+        .where(Website.excluded.is_(False))
         .group_by(Website.niche, LinkPolicy.final_label)
     ):
         st.labels_by_niche.setdefault(niche or NO_NICHE, {})[label] = n

@@ -10,6 +10,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /app
 
+# ---------------------------------------------------- dashboard frontend
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY web ./
+RUN npm run build
+
 # ------------------------------------------------------------- builder
 FROM base AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
@@ -36,8 +44,10 @@ RUN groupadd --system app && useradd --system --gid app --home-dir /app app \
     && mkdir -p /workspace /exports && chown app:app /workspace /exports
 COPY alembic.ini config.example.yaml ./
 COPY migrations ./migrations
+COPY --from=web /web/dist ./web
 ENV PATH=/app/.venv/bin:$PATH \
     PROSPECTOR_MIGRATIONS_DIR=/app/migrations \
+    PROSPECTOR_WEB_DIR=/app/web \
     PROSPECTOR_CONFIG=/workspace/config.yaml \
     LOG_FORMAT=json
 WORKDIR /workspace

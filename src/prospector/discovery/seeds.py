@@ -7,6 +7,7 @@ Both need a header row with a ``domain`` (or ``url`` / ``website``) column and m
 from __future__ import annotations
 
 import csv
+import io
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +53,13 @@ def read_seed_csv(path: str | Path) -> list[Seed]:
         reader = csv.DictReader(fh)
         _check_header(reader.fieldnames, str(path))
         return _rows_to_seeds(reader, source=f"csv:{path.name}")
+
+
+def parse_seed_csv(text: str) -> list[Seed]:
+    """The same rules for a file that was uploaded instead of read from disk."""
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    _check_header(reader.fieldnames, "The file")
+    return _rows_to_seeds(reader, source="upload")
 
 
 def read_seed_sheet(sheet_id: str, service_account_file: str | None = None) -> list[Seed]:

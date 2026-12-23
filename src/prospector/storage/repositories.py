@@ -189,7 +189,8 @@ class WebsiteRepo:
         self, *statuses: SiteStatus | str, limit: int | None = None
     ) -> list[Website]:
         wanted = [_enum_value(SiteStatus, s) for s in statuses]
-        stmt = select(Website).where(Website.status.in_(wanted)).order_by(Website.id)
+        stmt = select(Website).where(Website.status.in_(wanted), Website.excluded.is_(False))
+        stmt = stmt.order_by(Website.id)
         if limit:
             stmt = stmt.limit(limit)
         return list(self.s.execute(stmt).scalars())
@@ -255,15 +256,19 @@ class LinkPolicyRepo:
         values = {"website_id": website_id, **fields}
         return upsert(self.s, LinkPolicy, values, ["website_id"])
 
-    # Fields a human decides in review; an automatic re-classification must not touch them.
-    REVIEW_FIELDS = ("final_label", "confidence", "needs_review", "review_note", "reviewed_at")
-
     def save_classification(self, website_id: int, **fields: Any) -> int:
-        """Store a fresh automatic classification. Once a site has been reviewed, only the
-        evidence (stated/observed) is refreshed; the human's label, note and confidence stay."""
+        """Store a fresh automatic classification. A label set by hand stays in effect; if
+        the new evidence clearly says something else, the site goes back to Review."""
+        if "final_label" in fields:
+            fields["auto_label"] = _enum_value(FinalLabel, fields["final_label"])
+            fields["auto_confidence"] = fields.get("confidence", 0.0)
         existing = self.get(website_id)
-        if existing is not None and existing.reviewed_at is not None:
-            fields = {k: v for k, v in fields.items() if k not in self.REVIEW_FIELDS}
+        if existing is not None and existing.manual_label is not None:
+            auto = fields.get("auto_label", existing.auto_label)
+            fields["final_label"] = existing.manual_label
+            fields["confidence"] = 1.0
+            # "unknown" means no evidence, which contradicts nobody
+            fields["needs_review"] = auto not in (existing.manual_label, None, "unknown")
         return self.upsert(website_id, **fields)
 
     def apply_review(
@@ -272,12 +277,22 @@ class LinkPolicyRepo:
         label: FinalLabel | str,
         note: str | None = None,
         now: datetime | None = None,
+        *,
+        actor: str = "cli",
     ) -> None:
         """A human confirmed or overrode the label: it is now certain and leaves the queue."""
-        if self.get(website_id) is None:
+        from prospector.storage import audit
+
+        before = self.get(website_id)
+        if before is None:
             raise LookupError(f"website {website_id} has no link policy to review")
+        old = {name: getattr(before, name) for name in self._LABEL_STATE}
+        old["reviewed_at"] = before.reviewed_at.isoformat() if before.reviewed_at else None
+        label = _enum_value(FinalLabel, label)
         values = {
-            "final_label": _enum_value(FinalLabel, label),
+            "final_label": label,
+            "manual_label": label,
+            "manual_by": actor[:100],
             "confidence": 1.0,
             "needs_review": False,
             "reviewed_at": now or utcnow(),
@@ -287,6 +302,35 @@ class LinkPolicyRepo:
         self.s.execute(
             update(LinkPolicy).where(LinkPolicy.website_id == website_id).values(**values)
         )
+        audit.record(
+            self.s, actor, "label.set", "site", website_id, old=old, new={"label": label}, note=note
+        )
+
+    # what an undo has to put back
+    _LABEL_STATE = (
+        "final_label", "confidence", "needs_review", "review_note", "manual_label", "manual_by",
+    )  # fmt: skip
+
+    def undo_review(self, website_id: int, *, actor: str = "cli") -> bool:
+        """Take back the last label decision for this site. False if there is none."""
+        from prospector.storage import audit
+
+        for entry in audit.for_target(self.s, "site", website_id):
+            if entry.action == "label.undo":
+                return False  # already taken back; clicking twice changes nothing
+            if entry.action == "label.set":
+                break
+        else:
+            return False
+        values = {name: entry.old.get(name) for name in self._LABEL_STATE}
+        when = entry.old.get("reviewed_at")
+        values["reviewed_at"] = datetime.fromisoformat(when) if when else None
+        self.s.execute(
+            update(LinkPolicy).where(LinkPolicy.website_id == website_id).values(**values)
+        )
+        label = {"label": values["final_label"]}
+        audit.record(self.s, actor, "label.undo", "site", website_id, old=entry.new, new=label)
+        return True
 
     def get(self, website_id: int) -> LinkPolicy | None:
         stmt = select(LinkPolicy).where(LinkPolicy.website_id == website_id)

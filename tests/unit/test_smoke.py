@@ -53,15 +53,18 @@ def test_example_config_has_required_sections() -> None:
     assert cfg["classifier"] == {"dofollow_threshold": 0.8, "nofollow_threshold": 0.2}
 
 
-def test_env_example_lists_all_secrets() -> None:
-    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+def test_readme_lists_every_env_variable() -> None:
+    """There is no .env.example any more: the README is where a new user finds them."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
     for var in (
         "DATABASE_URL",
         "REDIS_URL",
         "SERPAPI_KEY",
+        "DATAFORSEO_LOGIN",
+        "DATAFORSEO_PASSWORD",
         "SENTRY_DSN",
         "ALERT_WEBHOOK_URL",
         "OLLAMA_URL",
         "USER_AGENT_CONTACT_EMAIL",
     ):
-        assert f"{var}=" in text
+        assert f"`{var}`" in text, var

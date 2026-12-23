@@ -1,0 +1,506 @@
+"""Run states: pause, resume, stop, retry, repair after a crash; labels set by hand; settings."""
+
+from __future__ import annotations
+
+import threading
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from prospector.config import AppConfig, ConfigError, CrawlConfig, QueueConfig
+from prospector.discovery.providers.base import (
+    QuotaExceededError,
+    SearchPage,
+    SearchProvider,
+    SearchResult,
+)
+from prospector.queue import control, discovery_job
+from prospector.queue.checkpoint import RunRepo
+from prospector.queue.control import (
+    ActiveRunError,
+    RunConflictError,
+    RunNotFoundError,
+    RunStoppedError,
+)
+from prospector.queue.jobs import WorkerContext, set_worker_context
+from prospector.queue.locks import DomainLock
+from prospector.queue.workers import make_worker
+from prospector.storage import app_settings, audit
+from prospector.storage.db import make_session_factory, session_scope
+from prospector.storage.models import AuditLog, RunItem, Website, WorkerHeartbeat, utcnow
+from prospector.storage.repositories import Repos
+
+SITES = ["alpha.com", "beta.com", "gamma.com", "delta.com"]
+
+
+class Handler:
+    """Stands in for the crawler. ``during[domain]`` runs in the middle of that site."""
+
+    def __init__(self, factory) -> None:
+        self.factory = factory
+        self.calls: list[str] = []
+        self.during: dict = {}
+
+    def __call__(self, domain, run_id, wc) -> str:
+        self.calls.append(domain)
+        before_page = control.stop_check(self.factory, run_id)
+        before_page()
+        if domain in self.during:
+            self.during[domain](run_id)
+        before_page()  # the next page
+        with session_scope(self.factory) as s:
+            websites = Repos(s).websites
+            websites.set_status(websites.get(domain).id, "crawled", crawled_at=utcnow())
+        return "crawled"
+
+
+class Provider(SearchProvider):
+    name = "fake"
+
+    def __init__(self, pages=None, fail_at: int | None = None) -> None:
+        self.sent: list[str] = []
+        self.fail_at = fail_at
+
+    async def search(self, query, page=1) -> SearchPage:
+        self.sent.append(query)
+        if self.fail_at == len(self.sent):
+            raise QuotaExceededError("The daily limit is reached.")
+        n = len(self.sent)
+        found = [SearchResult(f"https://found{n}{c}.com/") for c in "ab"]
+        return SearchPage(found, cost_usd=0.004)
+
+
+@pytest.fixture
+def config() -> AppConfig:
+    return AppConfig(
+        niches=["seo", "ai"],
+        footprints=["write for us"],
+        search={"variants": ["phrase"]},
+        crawl=CrawlConfig(max_retries=1),
+        queue=QueueConfig(retry_intervals=[0], lock_ttl=3),
+    )
+
+
+@pytest.fixture
+def factory(engine):
+    f = make_session_factory(engine)
+    with session_scope(f) as s:
+        for d in SITES:
+            Repos(s).websites.upsert(d, status="new", niche="seo")
+    return f
+
+
+@pytest.fixture
+def handler(factory, conn, config):
+    h = Handler(factory)
+    set_worker_context(WorkerContext(config, factory, conn, h))
+    yield h
+    set_worker_context(None)
+
+
+@pytest.fixture
+def provider(monkeypatch) -> Provider:
+    p = Provider()
+    monkeypatch.setattr(discovery_job, "_provider", lambda wc, pages: p)
+    return p
+
+
+def work(conn) -> None:
+    make_worker(conn, simple=True).work(burst=True, with_scheduler=True, logging_level="ERROR")
+
+
+def status(factory, run_id: str) -> str:
+    with session_scope(factory) as s:
+        return RunRepo(s).get(run_id).status
+
+
+def run_of(factory, run_id: str):
+    with session_scope(factory) as s:
+        run = RunRepo(s).get(run_id)
+        s.expunge(run)
+        return run
+
+
+def items(factory, run_id: str) -> dict[str, int]:
+    with session_scope(factory) as s:
+        return RunRepo(s).counts(run_id)
+
+
+# ------------------------------------------------------------------------- one run
+
+
+def test_run_searches_and_crawls(factory, conn, config, handler, provider) -> None:
+    run_id = control.request_run(factory, conn, config, pages=1, searches_planned=2)
+    assert status(factory, run_id) == "queued"
+    work(conn)
+    run = run_of(factory, run_id)
+    assert (run.status, run.phase, run.searches_used) == ("completed", "crawl", 2)
+    assert run.cost_usd == pytest.approx(0.008) and run.message in (None, "")
+    assert len(provider.sent) == 2  # one query per niche
+    assert sorted(handler.calls) == sorted([*SITES, "found1a.com", "found1b.com",
+                                            "found2a.com", "found2b.com"])  # fmt: skip
+
+
+def test_run_over_some_niches_takes_only_their_sites(factory, conn, config, handler) -> None:
+    with session_scope(factory) as s:
+        Repos(s).websites.upsert("seed.com", status="new")  # no niche
+        Repos(s).websites.upsert("robots.com", status="new", niche="ai")
+    control.request_run(factory, conn, config, niches=["ai"])
+    work(conn)
+    assert handler.calls == ["robots.com"]
+    control.request_run(factory, conn, config)  # all niches: also the one without
+    work(conn)
+    assert sorted(handler.calls[1:]) == sorted([*SITES, "seed.com"])
+
+
+def test_site_limit_also_saves_searches(factory, conn, config, handler, provider) -> None:
+    run_id = control.request_run(factory, conn, config, pages=1, site_limit=5)
+    work(conn)
+    assert len(handler.calls) == 5  # 4 waiting + 1 found
+    assert len(provider.sent) == 1  # the second search was not needed
+    assert status(factory, run_id) == "completed"
+
+
+def test_daily_limit_keeps_what_was_found(factory, conn, config, handler, provider) -> None:
+    provider.fail_at = 2
+    run_id = control.request_run(factory, conn, config, pages=1)
+    work(conn)
+    run = run_of(factory, run_id)
+    assert run.status == "completed" and "The daily limit is reached." in run.message
+    assert "found1a.com" in handler.calls
+
+
+def test_only_one_active_run_even_from_two_threads(factory, conn, config, engine) -> None:
+    results: list[str] = []
+
+    def start() -> None:
+        try:
+            control.request_run(factory, conn, config, pages=0)
+            results.append("started")
+        except ActiveRunError:
+            results.append("refused")
+
+    if engine.dialect.name == "sqlite":  # one shared in-memory connection: no real threads
+        start(), start()
+    else:
+        threads = [threading.Thread(target=start) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+    assert results.count("started") == 1 and set(results) == {"started", "refused"}
+
+
+def test_the_database_itself_refuses_a_second_active_run(session) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from prospector.storage.models import CrawlRun
+
+    session.add(CrawlRun(run_id="a", status="running"))
+    session.add(CrawlRun(run_id="old", status="completed"))
+    session.flush()
+    session.add(CrawlRun(run_id="b", status="paused"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+# ------------------------------------------------------------ pause / resume / stop
+
+
+def test_pause_finishes_the_current_site(factory, conn, config, handler) -> None:
+    seen: list[str] = []
+
+    def pause(run_id: str) -> None:
+        control.pause(factory, conn, run_id, actor="Dev")
+        control.pause(factory, conn, run_id, actor="Dev")  # clicked twice
+        seen.append(status(factory, run_id))
+
+    handler.during["beta.com"] = pause
+    run_id = control.request_run(factory, conn, config)
+    work(conn)
+    assert seen == ["pausing"]  # honest while a site is still being crawled
+    assert status(factory, run_id) == "paused"
+    assert handler.calls == ["alpha.com", "beta.com"]
+    assert items(factory, run_id) == {"done": 2, "pending": 2}
+
+    handler.during.clear()
+    control.resume(factory, conn, config, run_id, actor="Dev")
+    control.resume(factory, conn, config, run_id, actor="Dev")
+    work(conn)
+    assert handler.calls == SITES  # every site exactly once
+    assert status(factory, run_id) == "completed"
+    with session_scope(factory) as s:
+        log = [(a.actor, a.action) for a in s.execute(select(AuditLog)).scalars()]
+    assert log == [("cli", "run.start"), ("Dev", "run.paused"), ("Dev", "run.resumed")]
+
+
+def test_pause_while_searching_repeats_no_search(factory, conn, config, handler, provider) -> None:
+    run_id = control.request_run(factory, conn, config, pages=1)
+    real = provider.search
+
+    async def search(query, page=1):
+        result = await real(query, page)
+        if len(provider.sent) == 1:
+            control.pause(factory, conn, run_id)
+            assert status(factory, run_id) == "pausing"  # the paid query is not cut off
+        return result
+
+    provider.search = search
+    work(conn)
+    run = run_of(factory, run_id)
+    assert (run.status, run.phase, run.searches_used) == ("paused", "discovery", 1)
+    assert handler.calls == []
+    control.resume(factory, conn, config, run_id)
+    work(conn)
+    run = run_of(factory, run_id)
+    assert (run.status, run.searches_used) == ("completed", 2)
+    assert len(provider.sent) == 2 and len(set(provider.sent)) == 2
+    assert len(handler.calls) == 8
+
+
+def test_stop_ends_between_two_pages(factory, conn, config, handler) -> None:
+    handler.during["beta.com"] = lambda run_id: control.stop(factory, conn, run_id)
+    run_id = control.request_run(factory, conn, config)
+    work(conn)
+    assert status(factory, run_id) == "stopped"
+    assert items(factory, run_id) == {"done": 1, "stopped": 3}
+    with session_scope(factory) as s:
+        by = {w.domain: w.status for w in s.execute(select(Website)).scalars()}
+    assert by == {"alpha.com": "crawled", "beta.com": "new", "gamma.com": "new", "delta.com": "new"}
+    # the rest is picked up by the next run
+    handler.during.clear()
+    control.request_run(factory, conn, config)
+    work(conn)
+    assert handler.calls[2:] == ["beta.com", "gamma.com", "delta.com"]
+
+
+def test_invalid_changes_are_refused(factory, conn, config, handler) -> None:
+    run_id = control.request_run(factory, conn, config)
+    work(conn)
+    assert status(factory, run_id) == "completed"
+    for action in (control.pause, control.stop):
+        with pytest.raises(RunConflictError, match="completed cannot be"):
+            action(factory, conn, run_id)
+    with pytest.raises(RunConflictError):
+        control.resume(factory, conn, config, run_id)
+    with pytest.raises(RunNotFoundError):
+        control.pause(factory, conn, "nope")
+
+
+def test_paused_run_can_be_stopped_at_once(factory, conn, config, handler) -> None:
+    run_id = control.request_run(factory, conn, config)
+    control.pause(factory, conn, run_id)
+    assert status(factory, run_id) == "paused"  # nobody was busy
+    control.stop(factory, conn, run_id)
+    assert status(factory, run_id) == "stopped"
+    work(conn)
+    assert handler.calls == []
+
+
+def test_stop_check_raises_only_when_stopping(factory, conn, config) -> None:
+    run_id = control.request_run(factory, conn, config)
+    check = control.stop_check(factory, run_id)
+    check()
+    control.pause(factory, conn, run_id)
+    check()  # a pause lets the site finish
+    control.stop(factory, conn, run_id)
+    with pytest.raises(RunStoppedError):
+        check()
+
+
+# --------------------------------------------------------------- repair after a crash
+
+
+def _age(factory, seconds: int) -> None:
+    with session_scope(factory) as s:
+        for item in s.execute(select(RunItem)).scalars():
+            item.updated_at = utcnow() - timedelta(seconds=seconds)
+
+
+def test_all_workers_gone_then_resume(factory, conn, config, handler) -> None:
+    run_id = control.request_run(factory, conn, config)
+    with session_scope(factory) as s:  # a worker took a site and was killed 2 minutes ago
+        wid = Repos(s).websites.get("alpha.com").id
+        s.add(WorkerHeartbeat(name="w1", hostname="c1", seen_at=utcnow() - timedelta(seconds=120)))
+    assert control.begin_site(factory, run_id, wid) == "go"
+    _age(factory, 120)
+    with session_scope(factory) as s:
+        RunRepo(s).get(run_id).state_changed_at = utcnow() - timedelta(seconds=130)
+    conn.flushdb()
+
+    assert control.reconcile(factory, conn, config) == "failed"
+    run = run_of(factory, run_id)
+    assert "No worker was online" in run.message
+    assert control.sync_workers(factory, conn)[0]["online"] is False
+
+    control.resume(factory, conn, config, run_id)
+    work(conn)
+    assert sorted(handler.calls) == sorted(SITES) and status(factory, run_id) == "completed"
+
+
+def test_reconcile_leaves_a_healthy_run_alone(factory, conn, config) -> None:
+    run_id = control.request_run(factory, conn, config)
+    with session_scope(factory) as s:
+        wid = Repos(s).websites.get("alpha.com").id
+    control.begin_site(factory, run_id, wid)
+    _age(factory, 120)
+    lock = DomainLock(conn, "alpha.com", 60)  # the worker is alive: it holds the lock
+    assert lock.acquire()
+    assert control.reconcile(factory, conn, config) is None
+    assert status(factory, run_id) == "running" and items(factory, run_id)["running"] == 1
+    lock.release()
+
+
+# --------------------------------------------------------------- re-crawl and retry
+
+
+def test_recrawl_joins_the_active_run(factory, conn, config, handler) -> None:
+    run_id = control.request_run(factory, conn, config)
+    work(conn)
+    with session_scope(factory) as s:
+        ids = [Repos(s).websites.get(d).id for d in ("alpha.com", "beta.com")]
+    first, n = control.crawl_sites(factory, conn, config, ids[:1], actor="Dev")
+    assert first != run_id and n == 1
+    second, n = control.crawl_sites(factory, conn, config, ids[1:], actor="Dev")
+    assert (second, n) == (first, 1)  # no second run
+    work(conn)
+    assert handler.calls == [*SITES, "alpha.com", "beta.com"]
+    assert run_of(factory, first).searches_used == 0
+
+
+def test_retry_takes_only_temporary_failures(factory, conn, config, handler) -> None:
+    def fail(run_id: str) -> None:
+        raise TimeoutError("slow")
+
+    handler.during["alpha.com"] = fail
+    run_id = control.request_run(factory, conn, config)
+    work(conn)
+    with session_scope(factory) as s:  # a page that is gone: failed, but not worth retrying
+        websites = Repos(s).websites
+        websites.set_status(websites.get("beta.com").id, "failed", skip_reason="HTTP 404")
+    handler.during.clear()
+    _, n = control.retry_failures(factory, conn, config, run_id=run_id, actor="Dev")
+    assert n == 1
+    work(conn)
+    assert handler.calls.count("beta.com") == 1 and handler.calls[-1] == "alpha.com"
+    with pytest.raises(RunConflictError, match="no temporary failures"):
+        control.retry_failures(factory, conn, config, actor="Dev")
+
+
+def test_excluded_sites_are_never_crawled(factory, conn, config, handler) -> None:
+    with session_scope(factory) as s:
+        site = Repos(s).websites.get("alpha.com")
+        site.excluded = True
+        wid = site.id
+    control.request_run(factory, conn, config)
+    work(conn)
+    assert "alpha.com" not in handler.calls
+    with pytest.raises(RunConflictError, match="excluded"):
+        control.crawl_sites(factory, conn, config, [wid], actor="Dev")
+
+
+# --------------------------------------------------------------- labels set by hand
+
+
+def _classify(repos: Repos, wid: int, label: str, confidence: float) -> None:
+    repos.link_policies.save_classification(
+        wid, final_label=label, confidence=confidence, needs_review=confidence < 0.6
+    )
+
+
+def test_label_set_by_hand_survives_and_a_contradiction_returns_to_review(repos: Repos) -> None:
+    wid = repos.websites.upsert("mine.com", status="crawled")
+    _classify(repos, wid, "dofollow", 0.5)
+    repos.link_policies.apply_review(wid, "nofollow", "read the page", actor="Dev")
+    p = repos.link_policies.get(wid)
+    assert (p.final_label, p.auto_label, p.manual_label, p.manual_by) == (
+        "nofollow", "dofollow", "nofollow", "Dev",
+    )  # fmt: skip
+    assert not p.needs_review
+
+    _classify(repos, wid, "nofollow", 0.9)  # agrees
+    assert not repos.link_policies.get(wid).needs_review
+    _classify(repos, wid, "unknown", 0.0)  # no evidence contradicts nobody
+    assert not repos.link_policies.get(wid).needs_review
+    _classify(repos, wid, "dofollow", 0.9)  # contradicts: keep mine, ask again
+    p = repos.link_policies.get(wid)
+    assert (p.final_label, p.confidence, p.auto_label, p.needs_review) == (
+        "nofollow", 1.0, "dofollow", True,
+    )  # fmt: skip
+
+
+def test_undo_puts_back_exactly_what_was_there(repos: Repos) -> None:
+    wid = repos.websites.upsert("undo.com", status="crawled")
+    _classify(repos, wid, "mixed", 0.5)
+    repos.link_policies.apply_review(wid, "dofollow", "first", actor="Dev")
+    repos.link_policies.apply_review(wid, "nofollow", "second", actor="Dev")
+    assert repos.link_policies.undo_review(wid, actor="Dev") is True
+    assert repos.link_policies.undo_review(wid, actor="Dev") is False  # clicked twice
+    p = repos.link_policies.get(wid)
+    assert (p.final_label, p.manual_label, p.review_note) == ("dofollow", "dofollow", "first")
+    entries = audit.for_target(repos.session, "site", wid)
+    assert [e.action for e in entries] == ["label.undo", "label.set", "label.set"]
+    assert entries[1].old["final_label"] == "dofollow" and entries[1].new == {"label": "nofollow"}
+
+    other = repos.websites.upsert("fresh.com", status="crawled")
+    _classify(repos, other, "mixed", 0.5)
+    assert repos.link_policies.undo_review(other) is False
+    repos.link_policies.apply_review(other, "unknown")
+    repos.link_policies.undo_review(other)
+    p = repos.link_policies.get(other)
+    assert (p.final_label, p.confidence, p.manual_label, p.reviewed_at) == (
+        "mixed",
+        0.5,
+        None,
+        None,
+    )
+
+
+# ------------------------------------------------------------------------ settings
+
+
+def test_settings_store_only_differences(session, config) -> None:
+    new = app_settings.save_changes(
+        session, config, {"niches": ["seo", "travel"], "crawl": {"max_retries": 2}}, actor="Dev"
+    )
+    assert new.niches == ["seo", "travel"] and new.crawl.max_retries == 2
+    saved = app_settings.get_value(session, "config")
+    assert saved == {"niches": ["seo", "travel"], "crawl": {"max_retries": 2}}
+    # back to the file's value: the difference disappears
+    app_settings.save_changes(session, config, {"niches": config.niches}, actor="Dev")
+    assert app_settings.get_value(session, "config") == {"crawl": {"max_retries": 2}}
+    assert app_settings.effective_config(config, saved).niches == ["seo", "travel"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"crawl": {"min_delay": 0.5}}, "cannot be below 2 seconds"),
+        ({"crawl": {"min_delay": 9}}, "must be >= crawl.min_delay"),
+        ({"crawl": {"max_crawl_delay": 0}}, "cannot be changed here"),
+        ({"alerts": {}}, "cannot be changed here"),
+        ({"niches": []}, "niches"),
+        ({"schedule": {"run_at": "25:00"}}, "HH:MM"),
+    ],
+)
+def test_bad_settings_are_refused(session, config, changes, message) -> None:
+    with pytest.raises(ConfigError, match=message):
+        app_settings.save_changes(session, config, changes, actor="Dev")
+    assert app_settings.get_value(session, "config") == {}
+
+
+def test_cli_uses_the_saved_settings(tmp_path, monkeypatch) -> None:
+    import yaml
+
+    from prospector.config import AppContext
+    from prospector.storage import migrate
+    from prospector.storage.db import make_engine
+
+    url = f"sqlite:///{(tmp_path / 'c.db').as_posix()}"
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"niches": ["a"], "footprints": ["x"]}))
+    monkeypatch.setenv("DATABASE_URL", url)
+    assert AppContext().config.niches == ["a"]  # no database yet
+    migrate.upgrade(url)
+    ctx = AppContext()
+    with session_scope(make_session_factory(make_engine(url))) as s:
+        app_settings.save_changes(s, ctx.file_config, {"niches": ["b"]}, actor="Dev")
+    assert AppContext().config.niches == ["b"] and AppContext().file_config.niches == ["a"]

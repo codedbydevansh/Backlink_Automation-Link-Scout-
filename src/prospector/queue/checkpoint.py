@@ -14,6 +14,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from prospector.storage.models import (
+    ACTIVE_RUN_STATES,
     UNFINISHED_STATES,
     CrawlRun,
     ItemState,
@@ -45,52 +46,65 @@ class RunRepo:
     def get(self, run_id: str) -> CrawlRun | None:
         return self.s.get(CrawlRun, run_id, populate_existing=True)
 
-    def latest_unfinished(self) -> CrawlRun | None:
-        stmt = (
-            select(CrawlRun)
-            .where(CrawlRun.status == RunStatus.RUNNING.value)
-            .order_by(CrawlRun.started_at.desc())
-            .limit(1)
-        )
-        return self.s.execute(stmt).scalar_one_or_none()
+    def lock(self, run_id: str) -> CrawlRun | None:
+        """The run, locked until the transaction ends (PostgreSQL). Everything that reads the
+        state and then acts on it goes through here, so two workers cannot disagree."""
+        stmt = select(CrawlRun).where(CrawlRun.run_id == run_id).with_for_update()
+        return self.s.execute(stmt.execution_options(populate_existing=True)).scalar_one_or_none()
 
-    def mark_finished(self, run_id: str, now: datetime | None = None) -> None:
-        self.s.execute(
-            update(CrawlRun)
-            .where(CrawlRun.run_id == run_id)
-            .values(status=RunStatus.FINISHED.value, finished_at=now or utcnow())
+    def active(self) -> CrawlRun | None:
+        """The one run that is not over yet, if any."""
+        stmt = select(CrawlRun).where(CrawlRun.status.in_(ACTIVE_RUN_STATES))
+        return self.s.execute(stmt.execution_options(populate_existing=True)).scalar_one_or_none()
+
+    def latest_unfinished(self) -> CrawlRun | None:
+        """The active run, else the newest one that failed and could still be resumed."""
+        if (run := self.active()) is not None:
+            return run
+        newest = self.s.execute(
+            select(CrawlRun).order_by(CrawlRun.started_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        failed = newest is not None and newest.status == RunStatus.FAILED.value
+        return newest if failed else None
+
+    def set_status(
+        self,
+        run: CrawlRun,
+        status: RunStatus,
+        *,
+        message: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        now = now or utcnow()
+        run.status, run.state_changed_at = status.value, now
+        if message is not None:
+            run.message = message
+        over = status in (RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.FAILED)
+        run.finished_at = now if over else None
+        self.s.flush()
+
+    def unfinished_count(self, run_id: str) -> int:
+        return self._count(run_id, UNFINISHED_STATES)
+
+    def running_count(self, run_id: str) -> int:
+        return self._count(run_id, (ItemState.RUNNING.value,))
+
+    def _count(self, run_id: str, states: Iterable[str]) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(RunItem)
+            .where(RunItem.run_id == run_id, RunItem.state.in_(states))
         )
+        return self.s.execute(stmt).scalar_one()
 
     def finish_if_done(self, run_id: str, now: datetime | None = None) -> bool:
-        """Close the run when no item is left pending/running/retrying."""
-        remaining = self.s.execute(
-            select(func.count())
-            .select_from(RunItem)
-            .where(RunItem.run_id == run_id, RunItem.state.in_(UNFINISHED_STATES))
-        ).scalar_one()
-        run = self.get(run_id)
-        if remaining or run is None:
+        """Complete a run that has nothing left to do; True if it is over."""
+        run = self.lock(run_id)
+        if run is None or self.unfinished_count(run_id):
             return False
-        if run.status != RunStatus.FINISHED.value:
-            self.mark_finished(run_id, now)
+        if run.status in ACTIVE_RUN_STATES:
+            self.set_status(run, RunStatus.COMPLETED, now=now)
         return True
-
-    def close_if_done(self, run_id: str, now: datetime | None = None) -> bool:
-        """Like finish_if_done, but True only for the caller that actually closed the run
-        (an atomic running -> finished update), so "run finished" fires exactly once."""
-        remaining = self.s.execute(
-            select(func.count())
-            .select_from(RunItem)
-            .where(RunItem.run_id == run_id, RunItem.state.in_(UNFINISHED_STATES))
-        ).scalar_one()
-        if remaining:
-            return False
-        result = self.s.execute(
-            update(CrawlRun)
-            .where(CrawlRun.run_id == run_id, CrawlRun.status == RunStatus.RUNNING.value)
-            .values(status=RunStatus.FINISHED.value, finished_at=now or utcnow())
-        )
-        return result.rowcount == 1
 
     # --------------------------------------------------------------- items
 
@@ -128,11 +142,14 @@ class RunRepo:
         state: ItemState | str,
         *,
         error: str | None = None,
+        outcome: str | None = None,
         bump_attempt: bool = False,
     ) -> None:
         values: dict = {"state": ItemState(state).value, "updated_at": utcnow()}
         if error is not None:
             values["last_error"] = error
+        if outcome is not None:
+            values["outcome"] = outcome
         if bump_attempt:
             values["attempts"] = RunItem.attempts + 1
         self.s.execute(

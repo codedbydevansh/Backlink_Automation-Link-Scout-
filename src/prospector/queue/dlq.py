@@ -45,7 +45,9 @@ class DeadLetterRepo:
             ["website_id"],
         )
         if run_id:
-            RunRepo(self.s).set_item_state(run_id, website_id, ItemState.DEAD, error=error)
+            RunRepo(self.s).set_item_state(
+                run_id, website_id, ItemState.DEAD, error=error, outcome=SiteStatus.FAILED.value
+            )
         # last_crawled is set so discovery does not immediately re-queue a failing site.
         self.s.execute(
             update(Website)

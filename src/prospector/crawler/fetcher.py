@@ -160,6 +160,7 @@ class Fetcher:
         max_crawl_delay: float | None = None,
         renderer: Renderer | None = None,
         on_page: Callable[[str, FetchedPage], None] | None = None,
+        before_page: Callable[[], None] | None = None,
         log: FetchLog = _no_log,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         backoff_base: float | None = None,
@@ -175,6 +176,7 @@ class Fetcher:
         self.max_crawl_delay = max_crawl_delay
         self.renderer = renderer
         self.on_page = on_page
+        self.before_page = before_page  # raises to stop the crawl between two pages
         self.log = log
         self._sleep = sleep
         self.backoff_base = BACKOFF_BASE if backoff_base is None else backoff_base
@@ -254,6 +256,8 @@ class Fetcher:
         current = url
         page: FetchedPage | None = None
         for _hop in range(MAX_REDIRECTS + 1):
+            if self.before_page is not None:
+                self.before_page()
             await self._check_robots(current, stage)
             if self.pages_fetched >= self.max_pages:
                 self.log(stage, current, "skipped", None, "page budget exhausted", None)
