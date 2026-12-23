@@ -197,7 +197,7 @@ def test_thresholds_come_from_config() -> None:
 
 
 def _obs(do: int, no: int) -> ObservedResult:
-    return ObservedResult(do, no, 1 if do + no else 0)
+    return ObservedResult(do, no, 3 if do + no else 0)  # from three articles
 
 
 @pytest.mark.parametrize(
@@ -248,7 +248,13 @@ def test_policy_fields() -> None:
         "observed_dofollow": 3,
         "observed_nofollow": 1,
         "observed_ratio": 0.75,
-        "guest_articles": 1,
+        "guest_articles": 3,
+        "bio_dofollow": 0,
+        "bio_nofollow": 0,
+        "body_dofollow": 0,
+        "body_nofollow": 0,
+        "newest_article": None,
+        "weak_evidence": None,
         "raw_dofollow": 0,
         "raw_nofollow": 0,
         "final_label": FinalLabel.MIXED,
@@ -261,7 +267,7 @@ def test_classify_site_uses_guidelines_text_and_articles() -> None:
     page = (FIX / "site" / "write-for-us.html").read_text(encoding="utf-8")
     guidelines = extract_guidelines("https://examplesite.com/write-for-us/", page)
     links = [(f"https://site{i}.com/", [], "body") for i in range(3)]
-    ex = SiteExtraction(SiteInfo(), guidelines, [], [_article(*links)])
+    ex = SiteExtraction(SiteInfo(), guidelines, [], [_article(*links), _article(*links)])
     c = classify_site(ex)
     assert c.stated.policy == D
     assert c.stated.evidence == "We allow one dofollow link to your website in the author bio."

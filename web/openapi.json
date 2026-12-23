@@ -2824,6 +2824,10 @@
       ],
       "title": "Published At"
      },
+     "noindex": {
+      "type": "boolean",
+      "title": "Noindex"
+     },
      "guest_sign": {
       "anyOf": [
        {
@@ -2856,6 +2860,7 @@
      "url",
      "title",
      "published_at",
+     "noindex",
      "guest_sign",
      "followed",
      "not_followed",
@@ -2883,6 +2888,10 @@
      "followed": {
       "type": "boolean",
       "title": "Followed"
+     },
+     "redirect": {
+      "type": "boolean",
+      "title": "Redirect"
      }
     },
     "type": "object",
@@ -2890,7 +2899,8 @@
      "url",
      "anchor",
      "rel",
-     "followed"
+     "followed",
+     "redirect"
     ],
     "title": "ArticleLink"
    },
@@ -3902,6 +3912,34 @@
      "not_followed_sites": {
       "type": "integer",
       "title": "Not Followed Sites"
+     },
+     "bio_followed": {
+      "type": "integer",
+      "title": "Bio Followed"
+     },
+     "bio_total": {
+      "type": "integer",
+      "title": "Bio Total"
+     },
+     "article_followed": {
+      "type": "integer",
+      "title": "Article Followed"
+     },
+     "article_total": {
+      "type": "integer",
+      "title": "Article Total"
+     },
+     "newest_article": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Newest Article"
      }
     },
     "type": "object",
@@ -3921,7 +3959,12 @@
      "sentence",
      "sentence_url",
      "followed_sites",
-     "not_followed_sites"
+     "not_followed_sites",
+     "bio_followed",
+     "bio_total",
+     "article_followed",
+     "article_total",
+     "newest_article"
     ],
     "title": "Policy"
    },

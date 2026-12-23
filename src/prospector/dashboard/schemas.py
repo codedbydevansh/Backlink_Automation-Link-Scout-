@@ -55,12 +55,14 @@ class ArticleLink(BaseModel):
     anchor: str
     rel: list[str]
     followed: bool
+    redirect: bool  # goes through the site itself (/go/...): not counted
 
 
 class Article(BaseModel):
     url: str
     title: str | None
     published_at: datetime | None
+    noindex: bool
     guest_sign: str | None  # why it counts as a guest article; without one it does not count
     followed: int
     not_followed: int
@@ -116,6 +118,11 @@ class Policy(BaseModel):
     sentence_url: str | None
     followed_sites: int
     not_followed_sites: int
+    bio_followed: int
+    bio_total: int
+    article_followed: int
+    article_total: int
+    newest_article: datetime | None
 
 
 class SiteDetail(BaseModel):

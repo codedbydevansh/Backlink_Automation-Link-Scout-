@@ -228,6 +228,7 @@ def facets(session: Session) -> dict[str, dict[str, int]]:
 
 def explain_label(p: LinkPolicy) -> str:
     """Why this label, in one plain sentence."""
+    said = "different things about its links" if p.stated_policy == "mixed" else p.stated_policy
     seen = p.observed_dofollow + p.observed_nofollow
     links = f"{p.observed_dofollow} of {seen} linked sites are followed"
     if p.manual_label is not None:
@@ -238,17 +239,25 @@ def explain_label(p: LinkPolicy) -> str:
     if p.observed_ratio is None and not p.guest_articles:
         if p.stated_policy == "not_mentioned":
             return "The site states no link policy, and no guest article was found to check."
-        return f"The site says {p.stated_policy}, but no guest article was found to confirm it."
+        return f"The site says {said}, but no guest article was found to confirm it."
     if p.observed_ratio is None:
         few = f"only {seen} link{'s' if seen != 1 else ''} to other sites" if seen else (
             "no links to other sites"
         )  # fmt: skip
         if p.stated_policy == "not_mentioned":
             return f"The site states no link policy, and its guest articles have {few}."
-        return f"The site says {p.stated_policy}, but its guest articles have {few} to confirm it."
+        return f"The site says {said}, but its guest articles have {few} to confirm it."
+    if p.weak_evidence:
+        links += f" ({p.weak_evidence})"
+    bio, body = p.bio_dofollow + p.bio_nofollow, p.body_dofollow + p.body_nofollow
+    if p.final_label == "mixed" and bio and body:
+        links += (
+            f"; in the author box {p.bio_dofollow} of {bio}, in the article {p.body_dofollow}"
+            f" of {body}"
+        )
     if p.stated_policy == "not_mentioned":
         return f"{links}. The site itself states no link policy."
     same = {"sponsored": "nofollow", "ugc": "nofollow"}.get(p.stated_policy, p.stated_policy)
     if same == p.final_label:
-        return f"The site says {p.stated_policy}, and its links agree: {links}."
-    return f"The site says {p.stated_policy}, but {links}."
+        return f"The site says {said}, and its links agree: {links}."
+    return f"The site says {said}, but {links}."

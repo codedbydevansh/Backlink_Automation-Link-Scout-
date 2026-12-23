@@ -50,6 +50,8 @@ class ReviewItem:
             return "stated policy only, too few links observed"
         if p.needs_review and p.stated_policy != "not_mentioned":
             return f"stated {p.stated_policy} disagrees with observed {p.final_label}"
+        if p.weak_evidence:
+            return p.weak_evidence
         return f"low confidence ({p.confidence:.2f})"
 
 

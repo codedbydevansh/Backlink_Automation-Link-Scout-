@@ -12,7 +12,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
@@ -28,6 +28,13 @@ from prospector.extractors.text import (
 )
 
 NOFOLLOW_RELS = {"nofollow", "sponsored", "ugc"}
+REDIRECT = "redirect"  # zone of links that go through the site itself: recorded, never counted
+_REDIRECT_PATH = re.compile(
+    r"/(go|goto|out|outbound|exit|recommends?|refer|redirect|away|jump)(/[^/]|/?$|\.php)", re.I
+)
+_REDIRECT_QUERY = re.compile(
+    r"(^|&)(url|u|to|target|dest|destination|link|goto)=https?(:|%3a)", re.I
+)
 BODY_ZONES = {"body", "bio"}  # where a guest author's links live
 MAX_LINKS = 300
 
@@ -75,6 +82,8 @@ _ZONE_HINTS = [
     ("footer", _hint(r"footer|site-footer|colophon")),
     ("header", _hint(r"header|masthead|site-header|topbar")),
 ]
+# parts of the header that have a value after their colon
+_WITH_VALUE = re.compile(r"(unavailable_after|max-(snippet|image-preview|video-preview))$", re.I)
 _SOCIAL_HOSTS = re.compile(
     r"(^|\.)(twitter\.com|x\.com|facebook\.com|linkedin\.com|instagram\.com|pinterest\.com|"
     r"reddit\.com|whatsapp\.com|t\.me|telegram\.me|tiktok\.com|threads\.net)$",
@@ -123,6 +132,7 @@ class ArticleData:
     links: list[OutboundLink] = field(default_factory=list)
     meta_nofollow: bool = False  # <meta name="robots" content="nofollow">
     header_nofollow: bool = False  # X-Robots-Tag: nofollow
+    noindex: bool = False  # kept out of search engines: its links are worth little
     guest_sign: GuestSign | None = None  # why this counts as a guest article; None = it does not
 
     @property
@@ -315,6 +325,7 @@ def outbound_links(soup: BeautifulSoup, page_url: str, domain: str) -> list[Outb
     base_tag = soup.find("base", href=True)
     base = safe_urljoin(page_url, base_tag["href"]) or page_url if base_tag else page_url
     out: list[OutboundLink] = []
+    redirects: list[OutboundLink] = []
     for a in soup.find_all("a", href=True):
         href = a["href"].strip()
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
@@ -324,31 +335,58 @@ def outbound_links(soup: BeautifulSoup, page_url: str, domain: str) -> list[Outb
         if parts.scheme not in ("http", "https"):
             continue
         target = try_normalise_domain(parts.netloc)
-        if target is None or target == domain:
+        if target is None:
+            continue
+        if target == domain:
+            if (
+                len(redirects) < MAX_LINKS
+                and _is_redirect(parts)
+                and (link_zone(a, body, bios) in BODY_ZONES)
+            ):
+                redirects.append(OutboundLink(url, [], _anchor(a), REDIRECT))
             continue
         rel = a.get("rel") or []
-        rel = sorted({r.lower() for r in (rel.split() if isinstance(rel, str) else rel)})
+        words = rel if isinstance(rel, str) else " ".join(rel)
+        rel = sorted({r.lower() for r in re.split(r"[\s,;]+", words) if r})  # also "ugc,nofollow"
         zone = link_zone(a, body, bios)
         if zone in BODY_ZONES and _SOCIAL_HOSTS.search(parts.netloc.lower().split(":")[0]):
             zone = "social"
-        out.append(OutboundLink(url, rel, " ".join(a.get_text(" ").split())[:200], zone))
+        out.append(OutboundLink(url, rel, _anchor(a), zone))
         if len(out) >= MAX_LINKS:
             break
-    return out
+    return out + redirects
 
 
-def _robots_nofollow(value: str | None) -> bool:
-    if not value:
-        return False
-    tokens = {t.strip().lower() for t in re.split(r"[,\s]+", value)}
-    return bool(tokens & {"nofollow", "none"})
+def _anchor(a: Tag) -> str:
+    return " ".join(a.get_text(" ").split())[:200]
 
 
-def _header_nofollow(headers: dict[str, str]) -> bool:
-    """X-Robots-Tag: nofollow / none, also when aimed at one crawler ("googlebot: nofollow"):
-    Google is the one that matters for backlinks."""
-    values = [v for k, v in headers.items() if k.lower() == "x-robots-tag"]
-    return any(_robots_nofollow(v.replace(":", " ")) for v in values)
+def _is_redirect(parts: SplitResult) -> bool:
+    """A link of the site to itself that leads elsewhere: /go/partner, /out?url=https://..."""
+    return bool(_REDIRECT_PATH.match(parts.path) or _REDIRECT_QUERY.search(parts.query))
+
+
+def _robots_words(value: str | None) -> set[str]:
+    return {t.lower() for t in re.split(r"[,\s]+", value or "") if t}
+
+
+def _header_words(headers: dict[str, str]) -> set[str]:
+    """X-Robots-Tag, as far as it speaks to everybody or to Google, the one that matters for
+    backlinks. "bingbot: nofollow, noindex" is for Bing only, up to the end of that header."""
+    words: set[str] = set()
+    for name, value in headers.items():
+        if name.lower() != "x-robots-tag":
+            continue
+        for line in value.splitlines():  # one line per header
+            applies = True
+            for part in line.split(","):
+                first, colon, rest = part.partition(":")
+                if colon and not _WITH_VALUE.match(first.strip()):
+                    applies = first.strip().lower() in ("googlebot", "*", "robots")
+                    part = rest
+                if applies:
+                    words |= _robots_words(part.partition(":")[0])
+    return words
 
 
 def extract_article(
@@ -363,6 +401,8 @@ def extract_article(
     soup = soup_of(html)
     body = _find_body(soup)
     metas = soup.find_all("meta", attrs={"name": re.compile(r"^(robots|googlebot)$", re.I)})
+    meta = {word for m in metas for word in _robots_words(m.get("content"))}
+    header = _header_words(headers or {})
     links = outbound_links(soup, url, domain)
     bio_links = sum(link.zone == "bio" for link in links)
     return ArticleData(
@@ -371,6 +411,7 @@ def extract_article(
         published_at=published_date(soup, url),
         links=links,
         guest_sign=guest_sign(soup, body, bio_links=bio_links, listed=listed),
-        meta_nofollow=any(_robots_nofollow(m.get("content")) for m in metas),
-        header_nofollow=_header_nofollow(headers or {}),
+        meta_nofollow=bool(meta & {"nofollow", "none"}),
+        header_nofollow=bool(header & {"nofollow", "none"}),
+        noindex=bool((meta | header) & {"noindex", "none"}),
     )

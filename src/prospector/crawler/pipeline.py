@@ -28,6 +28,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ import httpx
 import structlog
 
 from prospector.classifier import classify_site
+from prospector.classifier.observed import RECENT
 from prospector.config import AppConfig, ClassifierConfig, ConfigError, data_dir
 from prospector.crawler.fetcher import (
     FetchedPage,
@@ -66,7 +68,7 @@ from prospector.crawler.page_finder import (
 from prospector.crawler.rate_limiter import DomainRateLimiter, RedisRateLimiter
 from prospector.crawler.robots import RobotsUnavailableError
 from prospector.crawler.terms import find_scraping_prohibition
-from prospector.extractors.articles import BODY_ZONES, extract_article
+from prospector.extractors.articles import BODY_ZONES, extract_article, published_date
 from prospector.extractors.guest_page import is_invitation
 from prospector.extractors.guest_signs import GuestSign, listing_sign, page_sign
 from prospector.extractors.site import SiteExtraction, extract_site
@@ -290,6 +292,8 @@ class SiteCrawler:
         of any kind, because their page may still say that a guest wrote them."""
         want = self.config.crawl.sample_articles
         found: dict[str, GuestSign | None] = {}  # address -> why it is a guest article
+        dates: dict[str, datetime] = {}  # where a feed tells
+        now = utcnow()
         source: str | None = None
 
         def add(urls, src: str, sign: GuestSign | None = None) -> None:
@@ -313,6 +317,7 @@ class SiteCrawler:
                 page = await self._try(url, "feed", html_only=False)
                 if page is not None and page.is_xml:
                     items = parse_feed(page.content)
+                    dates = {i.url: i.published for i in items if i.published}
                     add([i.url for i in items if i.by_guest], "feed", GuestSign.BYLINE)
                     add([i.url for i in items], "feed")
 
@@ -331,7 +336,14 @@ class SiteCrawler:
             self._stop_if_unanswered("listing")
         guests: list[FetchedPage] = []
         others: list[FetchedPage] = []
-        order = sorted(found, key=lambda u: found[u] is None)  # stable: guests, then the rest
+        old: list[FetchedPage] = []  # guest articles, but the policy may have changed since
+
+        def is_old(url: str, published: datetime | None = None) -> bool:
+            when = published or dates.get(url) or published_date(soup_of(""), url)
+            return when is not None and now - when > RECENT
+
+        # stable: guests before the rest, the last 12 months before older ones
+        order = sorted(found, key=lambda u: (found[u] is None, is_old(u)))
         for url in order[: want * 2]:
             if len(guests) >= want or (
                 len(guests) >= ENOUGH_GUESTS and len(guests) + len(others) >= want
@@ -343,17 +355,36 @@ class SiteCrawler:
                 res.budget_exhausted = True  # keep what we have
                 break
             if page is None:
-                if len(self.unanswered.get("article", [])) >= 3 and not guests + others:
+                if len(self.unanswered.get("article", [])) >= 3 and not guests + old + others:
                     break  # no point in asking a site that is down for ten more pages
                 continue
             page.listed_as = found[url]
             data = extract_article(
                 page.final_url, page.text, self.domain, page.headers, listed=page.listed_as
             )
-            (guests if data.guest_sign else others).append(page)
+            if not data.guest_sign:
+                others.append(page)
+            else:
+                (old if is_old(url, data.published_at) else guests).append(page)
+        guests = (guests + old)[:want]
         if len(self.unanswered.get("article", [])) > len(guests) + len(others):
             self._stop_if_unanswered("article")
+        await self._as_browsers_see_them(guests)
         res.articles = guests + others[: max(0, want - len(guests))]
+
+    async def _as_browsers_see_them(self, pages: list[FetchedPage]) -> None:
+        """A script can add nofollow after loading. With a browser, one guest article is
+        compared; only if its links differ, the next one is looked at too."""
+
+        def links(page: FetchedPage) -> set[tuple[str, bool]]:
+            data = extract_article(page.final_url, page.text, self.domain, page.headers)
+            return {(lk.url, lk.nofollow) for lk in data.links if lk.zone in BODY_ZONES}
+
+        for i, page in enumerate(pages):
+            shown = await self.f.rendered(page, "article")
+            if shown is page or links(shown) == links(page):
+                return
+            pages[i] = shown
 
     async def _guest_listings(self, urls: list[str], add: Callable, *, limit: int) -> None:
         """Lists of guest articles, and the pages of the contributors they lead to."""
@@ -560,6 +591,7 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
             nofollow_domains=nofollow_domains,
             links=[link.as_dict() for link in article.links],
             guest_sign=article.guest_sign,
+            noindex=article.noindex,
         )
     repos.sample_articles.prune(website_id, [a.url for a in ex.articles])
     if (c := ex.classification) is not None:

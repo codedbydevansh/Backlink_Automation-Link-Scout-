@@ -18,9 +18,23 @@ depends_on: str | Sequence[str] | None = None
 # table -> columns; a server default fills the rows that exist and is then removed
 _COLUMNS: dict[str, list[sa.Column]] = {
     "websites": [sa.Column("found_url", sa.Text())],
-    "sample_articles": [sa.Column("guest_sign", sa.String(30))],
+    "sample_articles": [
+        sa.Column("guest_sign", sa.String(30)),
+        sa.Column("noindex", sa.Boolean(), nullable=False, server_default=sa.false()),
+    ],
     "link_policies": [
-        sa.Column("guest_articles", sa.Integer(), nullable=False, server_default="0"),
+        *(
+            sa.Column(name, sa.Integer(), nullable=False, server_default="0")
+            for name in (
+                "guest_articles",
+                "bio_dofollow",
+                "bio_nofollow",
+                "body_dofollow",
+                "body_nofollow",
+            )
+        ),
+        sa.Column("newest_article", sa.DateTime(timezone=True)),
+        sa.Column("weak_evidence", sa.String(60)),
     ],
 }
 

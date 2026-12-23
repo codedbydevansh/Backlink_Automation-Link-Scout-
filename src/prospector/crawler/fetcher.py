@@ -150,6 +150,13 @@ def _no_log(*_args) -> None:
 # ------------------------------------------------------------------- fetcher
 
 
+def _headers_of(resp: httpx.Response) -> dict[str, str]:
+    headers = {k.lower(): v for k, v in resp.headers.items()}
+    if robots := resp.headers.get_list("x-robots-tag"):
+        headers["x-robots-tag"] = "\n".join(robots)  # each line may be for another crawler
+    return headers
+
+
 class Fetcher:
     def __init__(
         self,
@@ -339,6 +346,12 @@ class Fetcher:
             self.log(stage, url, "robots_disallowed", None, reason, None)
             raise RobotsDisallowedError(url, reason)
 
+    async def rendered(self, page: FetchedPage, stage: str) -> FetchedPage:
+        """The page as the browser shows it; unchanged if there is no browser."""
+        if self.renderer is None or page.rendered_js or not page.is_html:
+            return page
+        return await self._render(page, stage)
+
     async def _render(self, page: FetchedPage, stage: str) -> FetchedPage:
         if self.pages_fetched >= self.max_pages:
             return page
@@ -408,7 +421,7 @@ class Fetcher:
                     url=url,
                     final_url=url,
                     status=resp.status_code,
-                    headers={k.lower(): v for k, v in resp.headers.items()},
+                    headers=_headers_of(resp),
                     content=body[: self.max_bytes],
                     elapsed_ms=self._ms(started),
                     truncated=truncated,

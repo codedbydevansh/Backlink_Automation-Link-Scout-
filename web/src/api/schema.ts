@@ -464,6 +464,8 @@ export interface components {
             title: string | null;
             /** Published At */
             published_at: string | null;
+            /** Noindex */
+            noindex: boolean;
             /** Guest Sign */
             guest_sign: string | null;
             /** Followed */
@@ -483,6 +485,8 @@ export interface components {
             rel: string[];
             /** Followed */
             followed: boolean;
+            /** Redirect */
+            redirect: boolean;
         };
         /** Attention */
         Attention: {
@@ -837,6 +841,16 @@ export interface components {
             followed_sites: number;
             /** Not Followed Sites */
             not_followed_sites: number;
+            /** Bio Followed */
+            bio_followed: number;
+            /** Bio Total */
+            bio_total: number;
+            /** Article Followed */
+            article_followed: number;
+            /** Article Total */
+            article_total: number;
+            /** Newest Article */
+            newest_article: string | null;
         };
         /** Problem */
         Problem: {

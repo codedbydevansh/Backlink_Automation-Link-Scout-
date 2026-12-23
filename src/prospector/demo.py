@@ -127,6 +127,8 @@ def _policy(rng: random.Random) -> dict:
         "observed_nofollow": total - follow,
         "observed_ratio": follow / total if seen else None,
         "guest_articles": 3 if total else 0,
+        "body_dofollow": follow,
+        "body_nofollow": total - follow,
         "raw_dofollow": follow * 2,
         "raw_nofollow": (total - follow) * 2,
         "final_label": label,

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from prospector.dashboard import schemas as api
-from prospector.extractors.articles import BODY_ZONES, NOFOLLOW_RELS
+from prospector.extractors.articles import BODY_ZONES, NOFOLLOW_RELS, REDIRECT
 from prospector.outputs.causes import cause_of
 from prospector.outputs.sites import SiteFilter, explain_label, list_sites, pipeline_counts
 from prospector.outputs.stats import collect_stats
@@ -253,15 +253,19 @@ def _article(a: SampleArticle) -> api.Article:
             url=lk["url"],
             anchor=lk.get("anchor") or "",
             rel=lk.get("rel") or [],
-            followed=not page_off and not NOFOLLOW_RELS & set(lk.get("rel") or []),
+            followed=lk["zone"] != REDIRECT
+            and not page_off
+            and not NOFOLLOW_RELS & set(lk.get("rel") or []),
+            redirect=lk["zone"] == REDIRECT,
         )
         for lk in a.links or []
-        if lk.get("zone") in BODY_ZONES
+        if lk.get("zone") in BODY_ZONES | {REDIRECT}
     ]
     return api.Article(
         url=a.url,
         title=a.title,
         published_at=a.published_at,
+        noindex=a.noindex,
         guest_sign=a.guest_sign,
         followed=a.dofollow_domains,
         not_followed=a.nofollow_domains,
@@ -288,6 +292,11 @@ def _policy(w: Website, p: LinkPolicy) -> api.Policy:
         sentence_url=p.stated_source_url,
         followed_sites=p.observed_dofollow,
         not_followed_sites=p.observed_nofollow,
+        bio_followed=p.bio_dofollow,
+        bio_total=p.bio_dofollow + p.bio_nofollow,
+        article_followed=p.body_dofollow,
+        article_total=p.body_dofollow + p.body_nofollow,
+        newest_article=p.newest_article,
     )
 
 

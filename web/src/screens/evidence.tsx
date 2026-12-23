@@ -69,6 +69,7 @@ function ArticleItem({ article, startOpen }: { article: Article; startOpen: bool
           <p className="mb-2 text-meta text-text-3">
             {article.guest_sign && <>Guest article ({article.guest_sign}) · </>}
             {article.published_at && <>{shortDate(article.published_at)} · </>}
+            {article.noindex && <>Hidden from search engines (noindex) · </>}
             <ExternalLink url={article.url} />
           </p>
           {article.links.length > 0 && (
@@ -80,7 +81,7 @@ function ArticleItem({ article, startOpen }: { article: Article; startOpen: bool
                     <ExternalLink url={link.url} className="text-meta" />
                   </span>
                   <span className="text-right text-meta">
-                    <span className={link.followed ? "text-text" : "text-text-3"}>{link.followed ? "Followed" : "Nofollow"}</span>
+                    <span className={link.followed ? "text-text" : "text-text-3"}>{link.redirect ? "Redirect, not counted" : link.followed ? "Followed" : "Nofollow"}</span>
                     <code className="ml-2 font-mono text-text-3">{link.rel.length ? `rel="${link.rel.join(" ")}"` : "no rel"}</code>
                   </span>
                 </li>
@@ -106,5 +107,9 @@ export function Articles({ site, open = false }: { site: SiteDetail; open?: bool
 
 export const linkSummary = (p: Policy) => {
   const seen = p.followed_sites + p.not_followed_sites;
-  return seen ? `${p.followed_sites} of ${count(seen, "linked site")} in guest articles followed` : "No links in guest articles";
+  if (!seen) return "No links in guest articles";
+  const places = p.bio_total && p.article_total
+    ? ` (author box ${p.bio_followed} of ${p.bio_total}, article text ${p.article_followed} of ${p.article_total})` : "";
+  const newest = p.newest_article ? `. Newest: ${shortDate(p.newest_article)}` : "";
+  return `${p.followed_sites} of ${count(seen, "linked site")} in guest articles followed${places}${newest}`;
 };
