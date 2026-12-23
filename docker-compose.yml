@@ -1,6 +1,7 @@
 # Backlink prospector: full stack.
-#   docker compose up -d --build              postgres, redis, migrations, workers, scheduler,
-#                                             metrics (app) and daily backups
+#   docker compose up -d --build              postgres, redis, migrations, dashboard, workers,
+#                                             scheduler, metrics (app) and daily backups
+#   then open http://localhost:8700           the dashboard
 #   docker compose run --rm app discover --niche "digital marketing"
 #   docker compose run --rm app export --label dofollow --out /exports/leads.csv
 #   docker compose run --rm app review
@@ -18,7 +19,7 @@ x-app: &app
   env_file:
     - path: .env
       required: false  # without it, only the defaults below apply
-  environment:
+  environment: &environment
     DATABASE_URL: postgresql+psycopg://prospector:${POSTGRES_PASSWORD:-prospector}@postgres:5432/prospector
     REDIS_URL: redis://redis:6379/0
     PROSPECTOR_DATA_DIR: /data
@@ -80,6 +81,22 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+
+  dashboard:  # http://localhost:8700
+    <<: *app
+    command: ["dashboard", "--host", "0.0.0.0", "--port", "8700"]
+    environment:
+      <<: *environment
+      # True only because the port below is published on 127.0.0.1. If you change that
+      # address, remove this line and set DASHBOARD_PASSWORD in .env.
+      DASHBOARD_PUBLISHED_LOCALLY: "true"
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8700}:8700"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8700/api/session', timeout=4)"]
+      interval: 10s
+      retries: 6
+    depends_on: *ready
 
   worker:
     <<: *app

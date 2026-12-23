@@ -29,6 +29,12 @@ from prospector.storage.models import (
 )
 
 DEMO_REDIS_DB = 9
+# awkward content on purpose: markup that must stay text, and a name without an end
+HOSTILE = "<script>window.hacked=1</script><img src=x onerror=window.hacked=1>"
+AWKWARD = {
+    1: ("markup-in-the-name.example", HOSTILE),
+    2: (f"a-{'very-' * 10}long.{'sub-domain-' * 4}name.example", "A very long name " * 12),
+}
 SUFFIX = "_demo"
 NICHES = ["web development", "digital marketing", "ai services"]
 _FIRST = [
@@ -188,6 +194,9 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
         name = f"{rng.choice(_FIRST)}-{rng.choice(_SECOND)}-{rng.choice(_THIRD)}"
         domain = f"{name}-{wid}.example"
         status = rng.choices(["crawled", "skipped", "failed", "new"], [80, 12, 4, 4])[0]
+        site_name = name.replace("-", " ").title()
+        if wid in AWKWARD:
+            (domain, site_name), status = AWKWARD[wid], "crawled"
         run = rng.randrange(len(runs))
         at = now - timedelta(days=(len(runs) - run) * 5, minutes=rng.randrange(90))
         reason = None
@@ -197,7 +206,7 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
             reason = rng.choice(_FAILURES)
         rows[Website].append(
             {
-                "id": wid, "domain": domain, "site_name": name.replace("-", " ").title(),
+                "id": wid, "domain": domain, "site_name": site_name,
                 "niche": rng.choice(NICHES), "language": "en", "country": None, "status": status,
                 "skip_reason": reason, "first_seen": at - timedelta(minutes=20),
                 "last_crawled": None if status == "new" else at,
@@ -223,11 +232,16 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
         if status != "crawled":
             continue
         policy = _policy(rng)
+        if wid in AWKWARD:
+            policy["stated_evidence"] = site_name + " " + _SAYS["dofollow"]
         page = f"https://{domain}/write-for-us/"
         has_page = rng.random() < 0.6 or policy["stated_evidence"] is not None
         policy["stated_source_url"] = page if policy["stated_evidence"] else None
         rows[LinkPolicy].append({"website_id": wid, "classified_at": at, **policy})
         rows[SampleArticle] += _articles(rng, wid, domain, policy)
+        if wid in AWKWARD:
+            for article in rows[SampleArticle][-3:]:
+                article["title"] = site_name
         if has_page:
             rows[GuestPostPage].append(
                 {

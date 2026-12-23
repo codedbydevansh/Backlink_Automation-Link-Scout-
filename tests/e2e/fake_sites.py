@@ -17,6 +17,10 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ARTICLES = 4
+# reads as <script>...: the dashboard must show it as text and never run it
+HOSTILE_TITLE = (
+    "&lt;script&gt;window.hacked=1&lt;/script&gt;&lt;img src=x onerror=window.hacked=1&gt;"
+)
 
 
 @dataclass(frozen=True)
@@ -143,7 +147,8 @@ def respond(host: str, path: str) -> tuple[int, str, str]:
         # the same partner linked again and again: counts once
         links += [link.replace("/page", f"/again{n}") for n in range(5) for link in links[:1]]
         body = "<p>" + " ".join(links) + "</p>"
-        return 200, html, _page(domain, f"How we grew, part {number + 1}", body)
+        title = HOSTILE_TITLE if domain == "dofollow-garden.com" else "How we grew"
+        return 200, html, _page(domain, f"{title}, part {number + 1}", body)
     return 404, html, "<h1>Not found</h1>"
 
 

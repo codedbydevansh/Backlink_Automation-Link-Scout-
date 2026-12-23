@@ -350,9 +350,7 @@ def test_retry_only_takes_temporary_failures(client, factory, conn, handler) -> 
         failed = Repos(s).websites.get("failed.com").id
         s.add(DeadLetter(website_id=failed, run_id="old", error="homepage returned HTTP 503"))
     detail = client.get("/api/runs/old").json()
-    assert [(c["label"], c["temporary"]) for c in detail["failures"]] == [
-        ("Server error (5xx)", True)
-    ]
+    assert [(c["label"], c["temporary"]) for c in detail["failures"]] == [("Server error", True)]
     assert [(c["label"], c["temporary"]) for c in detail["skipped"]] == [
         ("robots.txt does not allow it", False)
     ]

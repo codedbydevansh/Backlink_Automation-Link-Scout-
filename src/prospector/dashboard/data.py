@@ -389,7 +389,7 @@ def _plural(n: int, one: str, many: str | None = None) -> str:
 
 def attention(
     session: Session, *, review: int, workers: list[dict], search: api.SearchStatus,
-    run: api.RunOut | None, active: bool, usual_searches: int,
+    run: api.RunOut | None, active: bool, usual_searches: int, demo: bool = False,
 ) -> list[api.Attention]:  # fmt: skip
     out: list[api.Attention] = []
 
@@ -398,7 +398,9 @@ def attention(
 
     online = sum(w["online"] for w in workers)
     offline = len(workers) - online
-    if not online:
+    if demo:
+        pass  # no workers and no searches there
+    elif not online:
         text = "No worker is online. Start one with: docker compose up -d worker"
         add("workers", "error" if active else "warning", text, "", "")
     elif offline:
@@ -406,7 +408,9 @@ def attention(
     if run is not None and run.message:
         add("run", "warning", run.message, "Open run", f"/runs/{run.run_id}")
     left = [n for n in (search.left, search.budget_left) if n is not None]
-    if search.configured and left and min(left) < usual_searches:
+    if demo:
+        pass
+    elif search.configured and left and min(left) < usual_searches:
         text = f"{_plural(min(left), 'search', 'searches')} left; a full run uses up to "
         add("searches", "warning", f"{text}{usual_searches}.", "Settings", "/settings")
     elif not search.configured:
@@ -414,8 +418,12 @@ def attention(
     stmt = select(Website.domain, DeadLetter.error).join(
         DeadLetter, DeadLetter.website_id == Website.id
     )
-    for cause in _group(session.execute(stmt.where(Website.excluded.is_(False))).all())[:3]:
-        text = f"{_plural(cause.count, 'site')} failed: {cause.label.lower()}."
+    causes = _group(session.execute(stmt.where(Website.excluded.is_(False))).all())
+    if causes:
+        total = sum(c.count for c in causes)
+        why = [f"{c.label[0].lower()}{c.label[1:]} ({c.count:,})" for c in causes[:3]]
+        more = ", and other causes" if len(causes) > 3 else ""
+        text = f"{_plural(total, 'site')} failed for now: {', '.join(why)}{more}."
         add("failures", "warning", text, "See sites", "/sites?status=failed")
     if review:
         text = f"{_plural(review, 'site needs', 'sites need')} your decision."
@@ -447,8 +455,8 @@ def overview(
         pipeline=pipeline_counts(session),
         attention=attention(
             session, review=stats.review_queue, workers=workers, search=search, run=run,
-            active=active, usual_searches=usual_searches,
-        ) if not demo else [],
+            active=active, usual_searches=usual_searches, demo=demo,
+        ),
         results=results,
         review=stats.review_queue,
         workers=[

@@ -1,0 +1,221 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter/index.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+
+/* ------------------------------------------------------------------ design tokens */
+
+:root {
+  color-scheme: dark light;
+
+  --bg: #010102; /* sidebar and app background */
+  --panel: #0f1011;
+  --hover: #141516;
+  --field: #141516;
+  --selected: #18191a;
+  --popover: #191a1b;
+  --line: #23252a;
+  --line-strong: #34343a;
+
+  --text: #f7f8f8;
+  --text-2: #d0d6e0;
+  --text-3: #8a8f98;
+  --text-off: #62666d; /* disabled and decoration only */
+
+  --accent: #5e6ad2;
+  --accent-hover: #505bc0;
+  --accent-text: #828fff;
+  --on-accent: #ffffff;
+  --selection: rgb(94 106 210 / 0.16);
+
+  --good: #4cb782;
+  --warn: #e2a336;
+  --bad: #eb5757;
+
+  --scrim: rgb(0 0 0 / 0.6);
+  --pop-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f3f4f6;
+    --panel: #ffffff;
+    --hover: #f5f6f7;
+    --field: #ffffff;
+    --selected: #eceef1;
+    --popover: #ffffff;
+    --line: #e2e4e8;
+    --line-strong: #c9ccd3;
+
+    --text: #17181b;
+    --text-2: #3a3e46;
+    --text-3: #5f646d;
+    --text-off: #9a9ea6;
+
+    --accent: #5e6ad2;
+    --accent-hover: #4d58bd;
+    --accent-text: #4a55bd;
+    --selection: rgb(94 106 210 / 0.12);
+
+    --good: #1d7a4c;
+    --warn: #8f5a00;
+    --bad: #c03535;
+
+    --scrim: rgb(20 22 28 / 0.32);
+    --pop-shadow: 0 8px 24px rgb(20 22 28 / 0.14);
+  }
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-hover: var(--hover);
+  --color-field: var(--field);
+  --color-selected: var(--selected);
+  --color-popover: var(--popover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-off: var(--text-off);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-text: var(--accent-text);
+  --color-on-accent: var(--on-accent);
+  --color-selection: var(--selection);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-scrim: var(--scrim);
+  --color-transparent: transparent;
+
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --text-*: initial;
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  --text-app: 13px;
+  --text-app--line-height: 20px;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+
+  --radius-*: initial;
+  --radius-control: 6px;
+  --radius-panel: 8px;
+  --radius-dialog: 12px;
+  --radius-full: 999px;
+
+  --shadow-*: initial;
+  --shadow-pop: var(--pop-shadow);
+}
+
+/* --------------------------------------------------------------------------- base */
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--text-2);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  h1,
+  h2,
+  h3 {
+    color: var(--text);
+  }
+  button:not(:disabled),
+  [role="menuitem"] {
+    cursor: default;
+  }
+  a {
+    cursor: pointer;
+  }
+  ::placeholder {
+    color: var(--text-3);
+    opacity: 1;
+  }
+  ::selection {
+    background: rgb(94 106 210 / 0.4);
+  }
+  :focus {
+    outline: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+}
+
+@utility press {
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out,
+    border-color 120ms ease-out,
+    opacity 120ms ease-out;
+}
+/* long names never break the layout */
+@utility wrap-any {
+  overflow-wrap: anywhere;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes slide {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.5;
+  }
+}
+@utility pop-in {
+  animation: appear 140ms ease-out;
+}
+@utility slide-in {
+  animation: slide 160ms ease-out;
+}
+@utility fade-in {
+  animation: fade 120ms ease-out;
+}
+@utility skeleton {
+  background: var(--selected);
+  border-radius: 4px;
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

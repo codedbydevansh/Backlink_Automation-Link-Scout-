@@ -669,7 +669,7 @@ def dashboard(
         _fail(exc)
     except (OperationalError, ProgrammingError) as exc:
         _db_error(exc)
-    typer.echo(f"Dashboard: http://localhost:{port}" + ("  (demo data)" if demo else ""))
+    typer.echo(f"Dashboard: http://127.0.0.1:{port}" + ("  (demo data)" if demo else ""))
     uvicorn.run(
         service, host=host, port=port, access_log=False, log_level="warning", log_config=None,
         server_header=False, timeout_graceful_shutdown=2,
