@@ -79,6 +79,16 @@ def find_orphans(
     return orphans
 
 
+def started_jobs(conn: Redis, domains: list[str]) -> set[str]:
+    """Those whose job says "started". One round trip for all of them."""
+    with conn.pipeline(transaction=False) as pipe:
+        for domain in domains:
+            pipe.hget(SafeJob.key_for(job_id_for(domain)), "status")
+        states = pipe.execute()
+    started = JobStatus.STARTED.value.encode()
+    return {d for d, state in zip(domains, states, strict=True) if state == started}
+
+
 def _just_started(job: Job) -> bool:
     if job.started_at is None:
         return False

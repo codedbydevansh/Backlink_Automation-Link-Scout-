@@ -34,7 +34,7 @@ from prospector.queue.connection import (
     goodbye_key,
 )
 from prospector.queue.dlq import DeadLetterRepo
-from prospector.queue.enqueue import clear_queues, enqueue_domain, queued_job_count
+from prospector.queue.enqueue import clear_queues, enqueue_domain, queued_job_count, started_jobs
 from prospector.queue.locks import is_locked
 from prospector.queue.run_state import (
     ENDED,
@@ -177,7 +177,7 @@ def request_run(
         sites = waiting_sites(s, niche_filter(config, niches), site_limit)
         RunRepo(s).add_items(run_id, [w.id for w in sites])
         domains = [w.domain for w in sites]
-    _enqueue(conn, config, run_id, domains)
+    _enqueue_some(conn, config, run_id, domains)
     if pages:
         enqueue_discovery(conn, run_id)
     else:
@@ -199,6 +199,36 @@ def _enqueue(
         enqueue_domain(
             conn, domain, run_id, config, priority=priority, replace_abandoned=domain in orphans
         )
+
+
+AT_ONCE = 300  # sites queued while the caller waits; that takes about a second
+
+
+def _enqueue_some(conn: Redis, config: AppConfig, run_id: str, domains: list[str]) -> None:
+    """Queue the first sites now and leave the rest of a long list to a worker, so that nobody
+    waits a minute for the page to answer."""
+    _enqueue(conn, config, run_id, domains[:AT_ONCE])
+    if len(domains) > AT_ONCE:
+        from prospector.queue.discovery_job import feed_run
+
+        get_queue(conn, HIGH).enqueue_call(
+            feed_run, args=(run_id,), timeout=DISCOVERY_TIMEOUT, result_ttl=3600
+        )
+
+
+def feed(factory: sessionmaker[Session], conn: Redis, config: AppConfig, run_id: str) -> int:
+    """Queue every waiting site of the run that has no job yet. Stops when the run does."""
+    with session_scope(factory) as s:
+        domains = [domain for _, domain in RunRepo(s).unfinished_items(run_id)]
+    added = 0
+    for start in range(0, len(domains), 100):
+        with session_scope(factory) as s:
+            run = RunRepo(s).get(run_id)
+            if run is None or run.status in HELD or run.status in ENDED:
+                break  # paused or stopped meanwhile; going on queues them again
+        for domain in domains[start : start + 100]:
+            added += enqueue_domain(conn, domain, run_id, config)
+    return added
 
 
 def enqueue_discovery(conn: Redis, run_id: str) -> None:
@@ -379,8 +409,11 @@ def requeue(factory: sessionmaker[Session], conn: Redis, config: AppConfig, run_
         items = runs.unfinished_items(run_id)
         searching = run is not None and run.phase == RunPhase.DISCOVERY.value
     domains = [domain for _, domain in items]
-    free = {d for d in domains if not is_locked(conn, d)}
-    _enqueue(conn, config, run_id, domains, orphans=free)
+    started = started_jobs(conn, domains)
+    free = {d for d in started if not is_locked(conn, d)}
+    # first those whose worker may be gone: only this call can tell
+    _enqueue(conn, config, run_id, [d for d in domains if d in started], orphans=free)
+    _enqueue_some(conn, config, run_id, [d for d in domains if d not in started])
     if searching and not is_locked(conn, discovery_lock_name(run_id)):
         enqueue_discovery(conn, run_id)
     settle(factory, conn, run_id)

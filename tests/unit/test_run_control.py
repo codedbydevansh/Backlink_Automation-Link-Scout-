@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from prospector.config import AppConfig, ConfigError, CrawlConfig, QueueConfig
 from prospector.discovery.providers.base import (
@@ -28,7 +29,14 @@ from prospector.queue.locks import DomainLock
 from prospector.queue.workers import make_worker
 from prospector.storage import app_settings, audit
 from prospector.storage.db import make_session_factory, session_scope
-from prospector.storage.models import AuditLog, RunItem, Website, WorkerHeartbeat, utcnow
+from prospector.storage.models import (
+    AuditLog,
+    RunItem,
+    RunStatus,
+    Website,
+    WorkerHeartbeat,
+    utcnow,
+)
 from prospector.storage.repositories import Repos
 
 SITES = ["alpha.com", "beta.com", "gamma.com", "delta.com"]
@@ -518,3 +526,62 @@ def test_a_stopped_worker_is_forgotten_and_a_killed_one_shown(factory, conn) -> 
     conn.srem("rq:workers", killed.key)
     left = control.sync_workers(factory, conn)
     assert [(w["name"], w["online"]) for w in left] == [(killed.name, False)]
+
+
+# ------------------------------------------------------------------------- BUG-05
+
+
+def _many_sites(factory, n: int) -> None:
+    with session_scope(factory) as s:
+        s.add_all([Website(domain=f"many-{i}.com", status="new") for i in range(n)])
+
+
+def test_a_large_run_starts_at_once_and_a_worker_queues_the_rest(
+    factory, conn, config, handler, monkeypatch
+) -> None:
+    monkeypatch.setattr(control, "AT_ONCE", 5)
+    _many_sites(factory, 230)
+    asked = []
+    real = control.enqueue_domain
+
+    def watched(*args, **kwargs) -> bool:
+        asked.append(args[1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(control, "enqueue_domain", watched)
+    run_id = control.request_run(factory, conn, config)
+    assert len(asked) == 5  # the caller waits for these only
+    with session_scope(factory) as s:
+        run = RunRepo(s).get(run_id)
+        total = run.total
+        assert total >= 230 and run.status in ("queued", "running")
+    work(conn)
+    assert len(set(handler.calls)) == len(handler.calls) == total  # each site once
+    with session_scope(factory) as s:
+        assert RunRepo(s).get(run_id).status == "completed"
+
+
+def test_a_paused_run_is_not_fed(factory, conn, config, monkeypatch) -> None:
+    monkeypatch.setattr(control, "AT_ONCE", 5)
+    _many_sites(factory, 230)
+    run_id = control.request_run(factory, conn, config)
+    control.pause(factory, conn, run_id)
+    assert control.feed(factory, conn, config, run_id) == 0
+    control.resume(factory, conn, config, run_id)
+    assert control.feed(factory, conn, config, run_id) >= 225
+
+
+def test_adding_many_items_is_one_statement_and_keeps_known_ones(factory) -> None:
+    _many_sites(factory, 2500)
+    with session_scope(factory) as s:
+        run = control.create_run(s, status=RunStatus.QUEUED)
+        ids = list(s.execute(select(Website.id)).scalars())
+        runs = RunRepo(s)
+        runs.add_items(run.run_id, ids[:10])
+        s.execute(update(RunItem).values(state="done"))
+        started = time.perf_counter()
+        runs.add_items(run.run_id, [*ids, *ids])
+        assert time.perf_counter() - started < 5
+        assert runs.get(run.run_id).total == len(ids)
+        done = select(func.count()).select_from(RunItem).where(RunItem.state == "done")
+        assert s.execute(done).scalar_one() == 10  # untouched

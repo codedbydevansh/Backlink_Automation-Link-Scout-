@@ -17,7 +17,11 @@ QUEUE_NAMES: tuple[str, ...] = (HIGH, DEFAULT, LOW)  # workers drain them in thi
 DEFAULT_PRIORITY = 5
 
 JOB_FUNCTIONS = frozenset(
-    {"prospector.queue.jobs.process_domain", "prospector.queue.discovery_job.run_discovery"}
+    {
+        "prospector.queue.jobs.process_domain",
+        "prospector.queue.discovery_job.run_discovery",
+        "prospector.queue.discovery_job.feed_run",
+    }
 )
 CALLBACKS = frozenset({"prospector.queue.jobs.on_job_failure"})
 

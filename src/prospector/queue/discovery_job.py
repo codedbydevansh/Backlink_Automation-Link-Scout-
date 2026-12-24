@@ -12,7 +12,7 @@ from prospector.discovery.providers.base import FatalProviderError, QuotaExceede
 from prospector.discovery.service import DiscoveryReport, DiscoveryService
 from prospector.observability.logging import log_context
 from prospector.queue.checkpoint import RunRepo
-from prospector.queue.control import add_sites
+from prospector.queue.control import add_sites, feed
 from prospector.queue.jobs import WorkerContext, get_worker_context
 from prospector.queue.locks import DomainLock
 from prospector.queue.run_state import discovery_lock_name, settle
@@ -40,6 +40,15 @@ def run_discovery(run_id: str) -> str:
             lock.release()
         settle(wc.session_factory, wc.redis, run_id)
         return outcome
+
+
+def feed_run(run_id: str) -> str:
+    """RQ job: queue the many sites of a large run (see ``control.feed``)."""
+    with log_context(run_id=run_id):
+        wc = get_worker_context()
+        added = feed(wc.session_factory, wc.redis, wc.config, run_id)
+        settle(wc.session_factory, wc.redis, run_id)
+        return f"{added} sites queued"
 
 
 def _search(wc: WorkerContext, run_id: str) -> str:

@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from datetime import datetime
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from prospector.storage.models import (
@@ -23,7 +24,6 @@ from prospector.storage.models import (
     Website,
     utcnow,
 )
-from prospector.storage.repositories import upsert
 
 
 def new_run_id(now: datetime | None = None) -> str:
@@ -109,16 +109,17 @@ class RunRepo:
     # --------------------------------------------------------------- items
 
     def add_items(self, run_id: str, website_ids: Iterable[int]) -> int:
-        n = 0
-        for wid in website_ids:
-            upsert(
-                self.s,
-                RunItem,
-                {"run_id": run_id, "website_id": wid, "state": ItemState.PENDING.value},
-                ["run_id", "website_id"],
-                update_cols=[],
-            )
-            n += 1
+        ids = list(dict.fromkeys(website_ids))
+        dialect = self.s.get_bind().dialect.name
+        insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
+        for start in range(0, len(ids), 1000):  # one statement for many sites, not one each
+            rows = [
+                {"run_id": run_id, "website_id": wid, "state": ItemState.PENDING.value}
+                for wid in ids[start : start + 1000]
+            ]
+            stmt = insert(RunItem).on_conflict_do_nothing(index_elements=["run_id", "website_id"])
+            self.s.execute(stmt, rows)
+        n = len(ids)
         total = self.s.execute(
             select(func.count()).select_from(RunItem).where(RunItem.run_id == run_id)
         ).scalar_one()
