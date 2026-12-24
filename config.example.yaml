@@ -51,7 +51,9 @@ schedule:                    # docker compose "scheduler" service
   enabled: false             # a daily run costs searches; switch it on here or in Settings
   run_at: "02:00"            # daily, UTC: purge -> discover -> queue a crawl run
   discover: true             # needs the search login; the monthly budget applies
-  purge_contacts_months: 12  # data retention; null keeps contacts forever
+  # data retention, also while the daily run is off; null keeps them forever
+  purge_contacts_months: 12  # contacts that were not found again
+  keep_pages_days: 30        # copies of crawled pages in data/pages
 
 queue:
   retry_intervals: [60, 300, 900]   # wait before retry 1, 2, 3 (crawl.max_retries retries)

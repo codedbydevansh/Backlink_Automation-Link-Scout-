@@ -191,6 +191,9 @@ class ScheduleConfig(_Strict):
     run_at: str = Field("02:00", description="Daily start time, HH:MM UTC")
     discover: bool = Field(True, description="Run discovery before the crawl")
     purge_contacts_months: int | None = Field(12, ge=1, description="null = keep forever")
+    keep_pages_days: int | None = Field(
+        30, ge=1, description="Copies of crawled pages (data/pages); null = keep forever"
+    )
 
     @field_validator("run_at")
     @classmethod

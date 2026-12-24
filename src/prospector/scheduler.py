@@ -1,11 +1,13 @@
 """Daily scheduler (the docker-compose ``scheduler`` service).
 
-Off until ``schedule.enabled`` is set, in config.yaml or in the dashboard, because a daily run
-costs searches. Once a day at ``schedule.run_at`` (UTC) it:
-1. purges contacts not seen for ``schedule.purge_contacts_months`` (data retention);
-2. starts a run: search every niche (if ``schedule.discover`` and the search login is set; the
-   monthly budget still applies) and crawl what is found. If a run is still open, it leaves
-   that one alone. The ``worker`` containers do the work.
+At every start and once a day at ``schedule.run_at`` (UTC) it cleans up (data retention):
+1. contacts not seen for ``schedule.purge_contacts_months``;
+2. copies of crawled pages older than ``schedule.keep_pages_days``. They hold personal data too.
+
+Once a day it also starts a run, but only if ``schedule.enabled`` is set in config.yaml or in
+the dashboard, because a run costs searches: search every niche (if ``schedule.discover`` and
+the search login is set; the monthly budget still applies) and crawl what is found. If a run is
+still open, it leaves that one alone. The ``worker`` containers do the work.
 
 A failed step is logged and alerted, and the next steps still run. ``--once`` runs the
 job immediately and exits, so a host crontab or an Airflow task can drive it instead.
@@ -13,10 +15,12 @@ job immediately and exits, so a host crontab or an Airflow task can drive it ins
 
 from __future__ import annotations
 
+import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import structlog
 
@@ -84,28 +88,61 @@ def run_steps(steps: list[Step], now: Callable[[], datetime] = utcnow) -> DailyR
 # ------------------------------------------------------------------ real steps
 
 
+def purge_pages(folder: Path, days: int, now: float | None = None) -> int:
+    """Delete the page copies (one folder per run) that nobody added to for ``days`` days."""
+    if not folder.is_dir():
+        return 0
+    limit = (time.time() if now is None else now) - days * 86400
+    gone = 0
+    for run in folder.iterdir():
+        if run.is_symlink() or not run.is_dir():
+            continue
+        newest = max(p.lstat().st_mtime for p in (run, *run.iterdir()))
+        if newest < limit:
+            shutil.rmtree(run)
+            gone += 1
+    return gone
+
+
+def cleanup_steps(app_ctx) -> list[Step]:
+    """Data retention. Runs whether or not the daily run is switched on."""
+    from prospector.config import data_dir
+    from prospector.storage.db import make_engine, make_session_factory, session_scope
+    from prospector.storage.repositories import Repos, months_ago
+
+    schedule = app_ctx.config.schedule
+    steps: list[Step] = []
+    if months := schedule.purge_contacts_months:
+
+        def contacts() -> str:
+            engine = make_engine(app_ctx.settings.database_url)
+            with session_scope(make_session_factory(engine)) as s:
+                n = Repos(s).contacts.purge_older_than(months_ago(months))
+            engine.dispose()
+            return f"deleted {n} contact(s) older than {months} months"
+
+        steps.append(("purge-contacts", contacts))
+    if days := schedule.keep_pages_days:
+
+        def pages() -> str:
+            n = purge_pages(data_dir() / "pages", days)
+            return f"deleted the page copies of {n} run(s) older than {days} days"
+
+        steps.append(("purge-pages", pages))
+    return steps
+
+
 def daily_steps(app_ctx) -> list[Step]:
     """The production steps, bound to settings/config from ``app_ctx``."""
     from prospector.config import ConfigError
     from prospector.discovery.providers import make_provider
     from prospector.queue import connection
     from prospector.queue.control import ActiveRunError, request_run
-    from prospector.storage.db import make_engine, make_session_factory, session_scope
-    from prospector.storage.repositories import Repos, months_ago
+    from prospector.storage.db import make_engine, make_session_factory
 
     cfg = app_ctx.config
     factory = make_session_factory(make_engine(app_ctx.settings.database_url))
-    steps: list[Step] = []
-
-    if cfg.schedule.purge_contacts_months:
-        months = cfg.schedule.purge_contacts_months
-
-        def purge() -> str:
-            with session_scope(factory) as s:
-                n = Repos(s).contacts.purge_older_than(months_ago(months))
-            return f"deleted {n} contact(s) older than {months} months"
-
-        steps.append(("purge-contacts", purge))
+    steps = cleanup_steps(app_ctx)
 
     def run() -> str:
         pages, note = 0, "search is switched off"

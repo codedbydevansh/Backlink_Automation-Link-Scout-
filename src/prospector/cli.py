@@ -701,7 +701,7 @@ def scheduler(
         bool, typer.Option("--once", help="Run the daily job now and exit (for host cron).")
     ] = False,
 ) -> None:
-    """Daily job at schedule.run_at (UTC), if schedule.enabled: purge old contacts, start a run."""
+    """Daily job at schedule.run_at (UTC): clean up and, if schedule.enabled, start a run."""
     from prospector import scheduler as sched
 
     app_ctx = _app_ctx(ctx)
@@ -712,9 +712,11 @@ def scheduler(
         _fail(exc)
     webhook = settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
 
-    def job() -> sched.DailyReport:
+    def job(*, clean_only: bool = False) -> sched.DailyReport:
         fresh = AppContext(config_path=app_ctx.config_path)  # with the latest settings
-        report = sched.run_steps(sched.daily_steps(fresh))
+        clean_only = clean_only or not (once or fresh.config.schedule.enabled)
+        steps = sched.cleanup_steps if clean_only else sched.daily_steps
+        report = sched.run_steps(steps(fresh))
         sched.notify(report, webhook)
         for line in report.message().splitlines():
             typer.echo(line)
@@ -724,13 +726,13 @@ def scheduler(
         report = job()
         raise typer.Exit(0 if report.ok else 1)
 
-    def run_at() -> str | None:
-        schedule = AppContext(config_path=app_ctx.config_path).config.schedule
-        return schedule.run_at if schedule.enabled else None
+    def run_at() -> str:
+        return AppContext(config_path=app_ctx.config_path).config.schedule.run_at
 
     state = f"daily at {cfg.schedule.run_at} UTC" if cfg.schedule.enabled else "switched off"
-    typer.echo(f"Scheduler started: {state}. Changes in Settings apply within a minute.")
+    typer.echo(f"Scheduler started. Runs: {state}. Changes in Settings apply within a minute.")
     with _child_env(app_ctx):
+        job(clean_only=True)  # a computer that is off at night would never clean up
         sched.run_forever(job, run_at)
 
 

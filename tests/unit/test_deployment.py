@@ -211,7 +211,7 @@ def test_daily_steps_purge_and_run(cli_env, fake_redis) -> None:
         repos.contacts.upsert(wid, "email", "x@a.com", "https://a.com/", found_at=old)
 
     steps = sched.daily_steps(AppContext())
-    assert [name for name, _ in steps] == ["purge-contacts", "run"]
+    assert [name for name, _ in steps] == ["purge-contacts", "purge-pages", "run"]
     report = sched.run_steps(steps)
     assert report.ok, report.message()
     detail = {s.name: s.detail for s in report.steps}
@@ -227,7 +227,8 @@ def test_daily_steps_purge_and_run(cli_env, fake_redis) -> None:
 
 def test_daily_steps_respect_config(cli_env, fake_redis, tmp_path) -> None:
     cfg = {"niches": ["seo"], "footprints": ["x"],
-           "schedule": {"discover": False, "purge_contacts_months": None}}  # fmt: skip
+           "schedule": {"discover": False, "purge_contacts_months": None,
+                        "keep_pages_days": None}}  # fmt: skip
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     assert [n for n, _ in sched.daily_steps(AppContext())] == ["run"]
 
