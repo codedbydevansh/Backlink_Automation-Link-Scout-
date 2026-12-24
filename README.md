@@ -249,8 +249,5 @@ tests/            unit, hostile and end-to-end tests
 
 ## Documentation
 
-| Document | What is in it |
-|---|---|
-| [Complete guide](docs/GUIDE.md) | Every command and setting, label rules, production use, troubleshooting |
-| [Security and accuracy audit](audit/REPORT.md) | What was tested, what was found, what was fixed and what is still open |
-| [Design notes](DESIGN.md) | Colours, type and spacing of the dashboard |
+The [complete guide](docs/GUIDE.md) covers every command and setting, the label rules, production use
+and troubleshooting.
