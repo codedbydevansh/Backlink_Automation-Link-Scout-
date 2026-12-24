@@ -125,6 +125,21 @@ def test_make_secrets_starts_from_nothing_and_respects_other_servers(tmp_path, k
     assert {k: values[k] for k in mine} == mine
 
 
+def test_images_and_actions_are_pinned() -> None:
+    """SEC-09: a tag can be moved to other content, a digest cannot."""
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    uses = re.findall(r"uses: (\S+)", workflow)
+    assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses)
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    images = re.findall(r"(?:postgres|redis):\d\S*alpine\S*", compose + workflow)
+    images += re.findall(r"^FROM (\S+:\S+)", dockerfile, re.M)
+    images += re.findall(r"--from=(\S+:\S+)", dockerfile)
+    named = [i for i in images if "@" not in i]
+    # the only mention without a digest is the comment that tells how to look one up
+    assert named == ["postgres:16-alpine"] and len(images) > 6
+
+
 def test_the_browser_needs_no_special_rights() -> None:
     text = (ROOT / "docker-compose.browser.yml").read_text(encoding="utf-8")
     services = yaml.safe_load(text)["services"]

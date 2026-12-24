@@ -2,16 +2,16 @@
 # Targets:
 #   app (default)  CLI, workers, scheduler, metrics      docker build -t prospector .
 #   playwright     + Chromium for JS-rendered sites      docker build --target playwright -t prospector:browser .
-ARG PYTHON_VERSION=3.13
+# Exact versions (Dependabot proposes new ones; rebuild once a month for Debian's fixes)
 
 # ---------------------------------------------------------------- base
-FROM python:${PYTHON_VERSION}-slim AS base
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS base
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /app
 
 # ---------------------------------------------------- dashboard frontend
-FROM node:22-slim AS web
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -20,7 +20,7 @@ RUN npm run build
 
 # ------------------------------------------------------------- builder
 FROM base AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \

@@ -13,6 +13,11 @@
 # see neither .env nor the project folder, only config.yaml and their own keys. Exports go to
 # ./exports, backups to ./backups, page copies to ./data (all git-ignored).
 
+# Exact versions, so that nobody can swap an image unnoticed. Dependabot proposes new ones;
+# by hand: docker buildx imagetools inspect postgres:16-alpine
+x-postgres: &postgres postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+x-redis: &redis redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+
 x-app: &app
   build:
     context: .
@@ -43,7 +48,7 @@ x-app: &app
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: *postgres
     environment:
       POSTGRES_USER: prospector  # the administrator; only db-setup uses it
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing in .env - run scripts/make-secrets}
@@ -62,7 +67,7 @@ services:
     restart: unless-stopped
 
   db-setup:  # gives the application a user of its own that cannot leave the database
-    image: postgres:16-alpine
+    image: *postgres
     user: postgres
     entrypoint: ["sh", "/scripts/db-setup.sh"]
     environment:
@@ -80,7 +85,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7-alpine
+    image: *redis
     # queued jobs survive a restart; nobody gets in without the password
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?missing in .env - run scripts/make-secrets}"]
     environment:
@@ -188,7 +193,7 @@ services:
     depends_on: *ready
 
   backup:
-    image: postgres:16-alpine
+    image: *postgres
     entrypoint: ["sh", "/scripts/backup-cron.sh"]
     environment:
       PGHOST: postgres
