@@ -352,6 +352,23 @@ docker compose run --rm cli export --label dofollow --out /exports/leads.csv   #
 CI (`.github/workflows/ci.yml`) runs ruff, pytest on Python 3.11 and 3.13, ShellCheck and
 a Compose check on every push and PR. On `main` it also builds both images.
 
+## How accurate are the labels?
+
+Only a person can tell. These commands compare the tool with a person's answers:
+
+```bash
+prospector label --prepare   # once: picks 60 crawled sites and saves their pages (no search)
+prospector label             # opens a page on this computer: one site after the other, 4 questions
+```
+
+The page never shows what the tool thinks. Each article can be opened as a saved copy that shows
+the `rel` of every link to another site. Answers are saved at once, so you can stop and go on
+later. The sites are split by chance, once: one half is for improving the rules, the other half
+stays locked until the end, because rules can be made to fit any sites one has looked at.
+
+Everything is in `data/accuracy`, which is not in git: the saved pages belong to other people and
+may hold personal data. Delete the folder when you no longer need it.
+
 ## Tests
 
 ```bash

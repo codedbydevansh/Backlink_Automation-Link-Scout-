@@ -736,6 +736,64 @@ def scheduler(
         sched.run_forever(job, run_at)
 
 
+@app.command()
+def label(
+    ctx: typer.Context,
+    prepare: Annotated[
+        bool,
+        typer.Option("--prepare", help="First: choose sites and save their pages (no search)."),
+    ] = False,
+    sites: Annotated[int, typer.Option("--sites", min=2, help="With --prepare: how many.")] = 60,
+    seed: Annotated[int, typer.Option("--seed", help="With --prepare: fixes the choice.")] = 2026,
+    port: Annotated[int, typer.Option("--port", help="Port of the page.")] = 8750,
+    browser: Annotated[bool, typer.Option("--browser/--no-browser", help="Open it.")] = True,
+) -> None:
+    """Build an answer key: a person labels sites, without seeing what the tool thinks."""
+    from prospector.accuracy.store import Key
+
+    app_ctx = _app_ctx(ctx)
+    key = Key.load()
+    if prepare:
+        _prepare_labels(app_ctx, key, sites, seed)
+        return
+    if not key.split:
+        _fail("No sites are prepared yet. Run: prospector label --prepare")
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from prospector.accuracy.label_page import create_label_app
+
+    url = f"http://127.0.0.1:{port}/"
+    typer.echo(f"Label the sites here: {url}  (stop with Ctrl+C; every answer is saved at once)")
+    if browser:
+        threading.Timer(1, webbrowser.open, [url]).start()
+    uvicorn.run(create_label_app(key), host="127.0.0.1", port=port, log_level="warning")
+
+
+def _prepare_labels(app_ctx: AppContext, key, sites: int, seed: int) -> None:
+    from prospector.accuracy.prepare import candidates, ranked, save_sites
+    from prospector.storage.db import session_scope
+
+    if key.split:
+        _fail(f"{len(key.split)} sites are chosen already (folder {key.folder}).")
+    try:
+        config, email = app_ctx.config, app_ctx.require_contact_email()
+        with session_scope(_session_factory(app_ctx)) as s:
+            order = ranked(candidates(s), sites, seed)
+    except ConfigError as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(f"Saving the pages of {sites} sites, slowly. This takes a while; no search is used.")
+    usable = asyncio.run(save_sites(order, key, sites, config, email, say=typer.echo))
+    if len(usable) < 2:
+        _fail("Too few sites could be saved.")
+    key.choose(usable, seed)
+    typer.echo(f"{len(usable)} sites are ready. Label them with: prospector label")
+
+
 @app.command("purge-old-contacts")
 def purge_old_contacts(
     ctx: typer.Context,
