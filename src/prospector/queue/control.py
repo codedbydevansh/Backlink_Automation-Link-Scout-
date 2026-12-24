@@ -522,7 +522,8 @@ def reconcile(
                 )  # fmt: skip
             log.error("run.no_workers", run_id=run_id)
             return RunStatus.FAILED
-    if status == RunStatus.RUNNING.value and online:
+    waiting = status == RunStatus.QUEUED.value and since < old  # not just asked for
+    if online and (waiting or status == RunStatus.RUNNING.value):
         lost = idle and queued_job_count(conn) == 0
         if orphans or lost:
             requeue(factory, conn, config, run_id)

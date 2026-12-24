@@ -680,3 +680,19 @@ def test_the_daily_limit_ends_the_search_not_the_run(
     run = run_of(factory, run_id)
     assert (run.status, run.searches_used) == ("completed", 1) and len(handler.calls) == 6
     assert run.message == "Some searches did not run: today's limit of 1 searches is used up."
+
+
+@pytest.mark.parametrize("pages", [0, 1])
+def test_a_run_whose_first_jobs_were_lost_is_repaired(
+    factory, conn, config, handler, provider, pages
+) -> None:
+    """Nobody had started on it yet: it would say "queued" for ever (see issue 7)."""
+    run_id = control.request_run(factory, conn, config, pages=pages)
+    lose_everything(conn)
+    make_worker(conn, simple=True).register_birth()  # somebody is there to do it
+    control.reconcile(factory, conn, config)
+    assert jobs(conn) == []  # just asked for: its jobs may be on their way
+    control.reconcile(factory, conn, config, now=utcnow() + timedelta(seconds=30))
+    assert ("run_discovery" in jobs(conn)) is bool(pages) and len(jobs(conn)) == 4 + pages
+    work(conn)
+    assert status(factory, run_id) == "completed"
