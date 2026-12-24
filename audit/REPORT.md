@@ -28,6 +28,36 @@ scanner's score.
 
 ---
 
+## What became of the findings (Part 2)
+
+All Critical, High and Medium findings and nine of the eleven Low ones are fixed. Each fix has a test that failed
+before it; the full suite ran before every commit.
+
+| Commit | Findings |
+|---|---|
+| `de49367` | ACC-01 |
+| `df8c25c` | SEC-02, and the time limit per page of SEC-06 |
+| `11cd2d9` | SEC-06, BUG-02 |
+| `85ba568` | BUG-01, SEC-07 |
+| `6739e8e`, `c8c1963` | SEC-03, SEC-04, SEC-05 |
+| `4750da9` | SEC-01, BUG-10 |
+| `2f2e996` | ACC-02, ACC-03, ACC-04, ACC-12 |
+| `a8657e2` | ACC-05, ACC-06, ACC-07, ACC-08, ACC-09, ACC-10, ACC-11 |
+| `80bd34d` | BUG-03, BUG-04 |
+| `82b869f` | SEC-08, SEC-12 |
+| `8d189ba` | PRIV-01 |
+| `8877b65` | BUG-05 |
+| `ccaa324` | SEC-09 |
+| `2a830fe` | BUG-06, BUG-07, BUG-08, BUG-09, SEC-11 |
+
+**Found during the fixes:** BUG-10 (Medium): the documented image with the browser did not build,
+because a system library was missing. Fixed.
+
+**Not fixed, on purpose:** SEC-10 (holes in Debian packages for which no fix exists; rebuild the
+images once a month) and SEC-13 (terms in other languages than English are not understood).
+
+---
+
 ## Critical
 
 ### ACC-01 The label is based on articles nobody checked to be guest posts

@@ -11,7 +11,7 @@ in Postgres and exported as one CSV row per site.
 |---|---|
 | Search Google (via DataForSEO or SerpApi) for "write for us"-style pages in your niches | Send email or any other message |
 | Merge your own seed list (CSV or Google Sheet) | Submit forms (contact forms are only *detected*) |
-| Read robots.txt first and obey it; skip sites whose terms forbid scraping | Log in, create accounts, or solve CAPTCHAs |
+| Read robots.txt first and obey it; skip sites whose terms forbid scraping or cannot be read | Log in, create accounts, or solve CAPTCHAs |
 | Wait 2–5 s between requests to a site, retry a limited number of times, identify itself with a contact email | Crawl pages robots.txt disallows |
 | Extract guidelines, word-count rules, pricing, topics, public site-level contacts (with the URL each was found on) | Collect personal data beyond what a site publishes for contact |
 | Classify dofollow/nofollow from what the site says *and* what its guest posts actually do | Guess silently: uncertain sites go to a manual review queue |
@@ -239,17 +239,27 @@ uv run prospector export --label dofollow --min-confidence 0.7 --out leads.csv
 
 ## How the link label is decided
 
-1. **Stated policy**: the guidelines page is searched for dofollow/nofollow/sponsored
-   statements, with negations handled ("we do **not** offer dofollow links"). The exact
-   sentence is stored as evidence.
-2. **Observed policy**: in the sample guest articles, only external links inside the article
-   body or author bio count (navigation, sidebar, footer, share buttons and same-site links
-   are ignored). `rel` containing `nofollow`, `sponsored` or `ugc` counts as nofollow; a page
-   with `meta robots nofollow` or an `X-Robots-Tag: nofollow` header makes all links nofollow.
-   Each external domain counts once per article, so one article full of links to one site
-   cannot decide the label (raw counts are stored too). Followed ratio ≥ 0.8 → dofollow,
-   ≤ 0.2 → nofollow, otherwise mixed. Fewer than 3 links count as no observation.
-3. **Final label and confidence**:
+The question is: what does a **guest author** get? How a site links in its own articles does
+not answer it.
+
+1. **The right page.** The page that the search found, then the site's own links, then usual
+   addresses are tried until one really is the site's invitation to guest authors. Articles
+   *about* guest posting, sellers of posts, lists of other sites, contributor lists of software
+   and closed pages do not count.
+2. **Stated policy.** That page is searched for dofollow/nofollow/sponsored statements. "We
+   **stopped** giving dofollow links", "only for sponsors", "a dofollow link is a link that..."
+   and rules for affiliate or sponsored links are understood as what they are. If the author bio
+   and the article are treated differently, the policy is `mixed`. The exact sentence is stored.
+3. **Observed policy.** Only articles with a sign that a guest wrote them count: a guest-post
+   category, a contributor page, a guest byline, or an author bio that links to the author's own
+   site. In them, only links to other sites inside the article or the author bio count. `rel`
+   with `nofollow`, `sponsored` or `ugc` counts as nofollow; `meta robots nofollow` or a matching
+   `X-Robots-Tag` makes all links nofollow. Each site counts once per article. If the last 12
+   months give enough evidence, older articles are left out. Followed ratio ≥ 0.8 → dofollow,
+   ≤ 0.2 → nofollow, otherwise mixed; bio and article that differ → mixed. Fewer than 3 links
+   count as no observation. Links through the site's own redirects (`/go/...`) are shown, not
+   counted, and `noindex` pages are marked.
+4. **Final label and confidence**:
 
 | Situation | Label | Confidence |
 |---|---|---|
@@ -257,10 +267,14 @@ uv run prospector export --label dofollow --min-confidence 0.7 --out leads.csv
 | Stated and observed agree, 3-9 links | that label | 0.75 |
 | Only observed, 10+ links | observed | 0.7 |
 | Only observed, 3-9 links | observed | 0.6 |
-| They disagree (`mixed` with any statement counts) | observed | 0.5, review |
+| They disagree | observed | 0.5, review |
+| Observed, but only one guest article, or most links from one, or nothing newer than 2 years | observed | at most 0.5, review |
 | Only a statement | stated | 0.4, review |
 | Nothing to go on | unknown | 0.0, review |
 | Reviewed by a person | your label | 1.0 |
+
+If pages do not answer, nothing is stored and the site is tried again later: "could not look" is
+never taken for "nothing there".
 
 ## Common changes
 
@@ -463,6 +477,7 @@ src/prospector/
   crawler/            fetcher, robots.txt, rate limiter, terms check, page finder, JS fallback
   extractors/         site info, guidelines, contacts, articles, summariser
   classifier/         stated, observed and final link policy
+  accuracy/           the answer key: choosing sites, saving pages, the labelling page
   storage/            SQLAlchemy models, repositories, review queue, migrations runner
   outputs/            the site list and its filters, leads, CSV, Google Sheet sync, stats
   dashboard/          the dashboard's API, live updates, security checks
@@ -471,6 +486,7 @@ src/prospector/
   smoke.py            smoke-test command and its limits
 web/                  the dashboard's page (React, TypeScript)
 migrations/           Alembic versions
-scripts/              backup.sh, backup-cron.sh
-tests/unit/           unit tests;  tests/e2e/  offline, Docker and gold-set tests
+scripts/              make-secrets, db-setup, set-password, backup
+tests/unit/           unit tests;  tests/hostile/  attacks by pages, servers and queue jobs
+tests/e2e/            offline, Docker and gold-set tests
 ```
