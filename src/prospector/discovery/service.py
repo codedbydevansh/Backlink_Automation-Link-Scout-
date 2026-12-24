@@ -36,7 +36,7 @@ from prospector.discovery.query_builder import QuerySpec, build_queries
 from prospector.discovery.seeds import Seed
 from prospector.domain_utils import try_normalise_domain
 from prospector.storage.db import session_scope
-from prospector.storage.models import SiteStatus, utcnow
+from prospector.storage.models import SearchState, SiteStatus, utcnow
 from prospector.storage.repositories import Repos, Reservation
 
 log = structlog.get_logger(__name__)
@@ -82,6 +82,7 @@ class SearchPlan:
     budget_left: int
     account_left: int | None  # None: unknown
     cost_usd: float | None = None  # most it can cost, for providers with a price per search
+    today_left: int | None = None  # None: there is no daily limit
 
     @property
     def planned(self) -> int:
@@ -91,19 +92,18 @@ class SearchPlan:
     @property
     def limit(self) -> int:
         """Most searches this run will really send."""
-        limits = [self.planned, self.budget_left]
-        if self.account_left is not None:
-            limits.append(self.account_left)
-        return max(0, min(limits))
+        limits = [self.planned, self.budget_left, self.account_left, self.today_left]
+        return max(0, min(n for n in limits if n is not None))
 
     def lines(self) -> list[str]:
         account = "unknown" if self.account_left is None else self.account_left
         cost = [] if self.cost_usd is None else [f"estimated cost:      up to ${self.cost_usd:.3f}"]
+        today = "" if self.today_left is None else f"today's limit left {self.today_left}, "
         return [
             f"planned searches:    up to {self.planned} ({self.queries} queries x "
             f"{self.max_pages} pages, {self.already_run} already run this month)",
             f"searches allowed:    {self.limit} (monthly budget left {self.budget_left}, "
-            f"account has left: {account})",
+            f"{today}account has left: {account})",
             *cost,
         ]
 
@@ -114,8 +114,10 @@ class DiscoveryReport:
     requests_sent: int = 0  # paid searches: pages, not HTTP requests
     cost_usd: float = 0.0
     requests_cached: int = 0
+    requests_unanswered: int = 0  # sent earlier this month, never answered: not sent again
     provider_errors: int = 0
     budget_exhausted: bool = False
+    out_of: str | None = None  # which limit ended the searches
     budget_used: int = 0
     budget_limit: int = 0
     results_seen: int = 0
@@ -138,6 +140,15 @@ class DiscoveryReport:
             f"(skipped, already run this month: {self.requests_cached})",
             f"budget this month:   {self.budget_used}/{self.budget_limit}"
             + ("  (EXHAUSTED)" if self.budget_exhausted else ""),
+            *([f"stopped early:       {self.out_of} is used up"] if self.out_of else []),
+            *(
+                [
+                    f"never answered:      {self.requests_unanswered} (sent earlier this month, "
+                    "maybe charged: not sent again)"
+                ]
+                if self.requests_unanswered
+                else []
+            ),
             *([f"cost of this run:    ${self.cost_usd:.4f}"] if self.cost_usd else []),
             f"search results:      {self.results_seen}   seeds: {self.seeds_seen}",
             f"dropped:             invalid {self.invalid}, blocklisted {self.blocked}, "
@@ -187,16 +198,34 @@ class DiscoveryService:
             repo = Repos(s).search_queries
             now, provider = self.clock(), self.provider.name
             used = repo.count_this_cycle(provider, now=now)
+            today = repo.count_today(provider, now=now)
             done = {q.query: self._pages_done(repo, q.query, now) for q in queries}
-        costs = [self.provider.estimate_cost(q) for q, n in done.items() if n < search.max_pages]
+        daily = search.daily_budget
+        today_left = None if daily is None else max(0, daily - today)
         return SearchPlan(
             queries=len(queries),
             max_pages=search.max_pages,
             already_run=sum(done.values()),
             budget_left=max(0, search.monthly_budget - used),
             account_left=await self._account_left(),
-            cost_usd=None if None in costs else sum(costs),
+            cost_usd=self._cost({q: search.max_pages - n for q, n in done.items()}, today_left),
+            today_left=today_left,
         )
+
+    def _cost(self, missing: dict[str, int], today_left: int | None) -> float | None:
+        """Most that the ``missing`` pages of each query can cost today."""
+        total, step = 0.0, self.provider.pages_per_request
+        for query, pages in missing.items():
+            if not pages:
+                continue
+            price, fit = self.provider.estimate_cost(query), pages
+            if price is None:
+                return None
+            if today_left is not None:
+                fit = min(pages, today_left // step * step)
+                today_left -= fit
+            total += price * fit / pages
+        return total
 
     async def _account_left(self) -> int | None:
         try:
@@ -251,7 +280,7 @@ class DiscoveryService:
         self, queries: list[QuerySpec], report: DiscoveryReport, plan: SearchPlan
     ) -> None:
         provider = self.provider.name
-        budget = self.config.search.monthly_budget
+        budget, daily = self.config.search.monthly_budget, self.config.search.daily_budget
         step = self.provider.pages_per_request  # one request may bill several pages
 
         for spec in queries:
@@ -261,6 +290,9 @@ class DiscoveryService:
                     cached = Repos(s).search_queries.find_this_cycle(
                         spec.query, provider, page, now=now
                     )
+                if cached is not None and cached.state == SearchState.NO_ANSWER.value:
+                    report.requests_unanswered += 1
+                    break
                 if cached is not None:
                     report.requests_cached += 1
                     if not cached.has_more:
@@ -269,30 +301,37 @@ class DiscoveryService:
                 if plan.account_left is not None and (
                     report.requests_sent + step > plan.account_left
                 ):
-                    self._out_of_budget(report, account_empty=True)
+                    self._out_of_budget(report, "the account's balance")
                     return
                 if self.should_stop():
                     report.interrupted = True
                     return
                 with session_scope(self.factory) as s:
                     claim = Repos(s).search_queries.reserve(
-                        spec.query, provider, range(page, page + step), budget, now=now
+                        spec.query, provider, range(page, page + step), budget, now=now, daily=daily
                     )
                 if claim is Reservation.NO_BUDGET:
-                    self._out_of_budget(report, account_empty=False)
+                    self._out_of_budget(report, "the monthly budget")
                     return
+                if claim is Reservation.NO_BUDGET_TODAY:
+                    self._out_of_budget(report, f"today's limit of {daily} searches")
+                    return
+                if claim is Reservation.NO_ANSWER:
+                    report.requests_unanswered += 1
+                    break
                 if claim is not Reservation.OK:  # another program is at it
                     report.requests_cached += 1
                     break
                 if not await self._send(spec, page, now, report):
                     break
 
-    def _out_of_budget(self, report: DiscoveryReport, *, account_empty: bool) -> None:
-        report.budget_exhausted = True
+    def _out_of_budget(self, report: DiscoveryReport, out_of: str) -> None:
+        report.budget_exhausted, report.out_of = True, out_of
         log.warning(
             "discovery.budget_exhausted",
             budget=self.config.search.monthly_budget,
-            account_empty=account_empty,
+            daily_budget=self.config.search.daily_budget,
+            out_of=out_of,
         )
 
     async def _send(
@@ -311,7 +350,8 @@ class DiscoveryService:
             if isinstance(exc, FatalProviderError):
                 raise
             report.provider_errors += 1
-            report.errors.append(f"{spec.query} (page {page}): {exc}")
+            note = ". It may have been charged, so it is not sent again this month" if lost else ""
+            report.errors.append(f"{spec.query} (page {page}): {exc}{note}")
             self._log_search(spec, page, "error", started, error=str(exc))
             return False
         except BaseException:  # stopped in the middle: nobody knows if it was charged

@@ -17,6 +17,8 @@ search:
   provider: dataforseo       # dataforseo | serpapi (login or key in .env)
   max_pages: 3               # per query; each page is 1 paid search with about 10 results
   monthly_budget: 250        # max paid searches (pages) per calendar month
+  daily_budget: null         # max paid searches per day (UTC); null = no daily limit. With
+                             # dataforseo and the phrase form, 25 cost at most $0.10
   variants: null             # query forms: phrase, intitle, inurl. null = all for serpapi, only
                              # phrase for dataforseo (it charges 5x for intitle: and inurl:)
   location_code: 2840        # dataforseo: country to search from (2840 = United States)

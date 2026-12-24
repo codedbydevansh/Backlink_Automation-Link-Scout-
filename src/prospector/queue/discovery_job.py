@@ -101,7 +101,7 @@ def _search(wc: WorkerContext, run_id: str) -> str:
         if report.interrupted and not full():
             return "interrupted"  # paused or stopped: the phase stays, resume continues it
         if report.budget_exhausted:
-            message = "Some searches did not run: the monthly budget or the account is used up."
+            message = f"Some searches did not run: {report.out_of} is used up."
         elif report.provider_errors:
             message = f"{report.provider_errors} searches failed: {report.errors[0]}"
     except QuotaExceededError as exc:

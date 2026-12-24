@@ -666,3 +666,17 @@ def test_resume_searches_only_in_the_search_phase(factory, conn, config, handler
     assert jobs(conn) == ["process_domain"] * 4
     work(conn)
     assert status(factory, run_id) == "completed" and provider.sent == []
+
+
+def test_the_daily_limit_ends_the_search_not_the_run(
+    factory, conn, config, handler, provider
+) -> None:
+    """Issue 10: what was found is crawled, and the message says why the rest did not run."""
+    search = config.search.model_copy(update={"daily_budget": 1})
+    config = config.model_copy(update={"search": search})
+    set_worker_context(WorkerContext(config, factory, conn, handler))
+    run_id = control.request_run(factory, conn, config, pages=1)
+    work(conn)
+    run = run_of(factory, run_id)
+    assert (run.status, run.searches_used) == ("completed", 1) and len(handler.calls) == 6
+    assert run.message == "Some searches did not run: today's limit of 1 searches is used up."

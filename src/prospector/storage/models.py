@@ -475,5 +475,5 @@ class SearchQuery(Base):
     has_more: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     run_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
     state: Mapped[str] = mapped_column(String(10), nullable=False, default=SearchState.DONE.value)
-    # month in which this row blocks the same search; NULL: it only counts for the budget
+    # month in which this row blocks the same search; NULL only in rows of older versions
     cycle: Mapped[str | None] = mapped_column(String(7))

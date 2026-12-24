@@ -73,6 +73,7 @@ function ThemeChoice() {
 
 const NUMBERS = [
   ["search", "monthly_budget", "Searches per month", "A run that needs more is refused."],
+  ["search", "daily_budget", "Searches per day", "Empty = no daily limit. A run stops searching there; one on another day goes on."],
   ["search", "max_pages", "Pages per query", "Used as the start value for a new run."],
   ["crawl", "min_delay", "Shortest delay, seconds", "Between two pages of one site. Not below 2."],
   ["crawl", "max_delay", "Longest delay, seconds", "The real delay is picked between the two."],
@@ -81,6 +82,7 @@ const NUMBERS = [
   ["crawl", "max_retries", "Tries for a failing page", "Only for temporary problems."],
   ["crawl", "recrawl_after_days", "Days until a site is old", "After that, a run may crawl it again."],
 ] as const;
+const MAY_BE_EMPTY = ["search.daily_budget"];
 
 const TYPES = ["text/csv", "application/vnd.ms-excel", "text/plain", ""];
 const RESULT: Record<string, string> = { new: "New", known: "Already known", blocked: "On the blocklist", invalid: "Not a web address", duplicates: "Twice in the file" };
@@ -152,7 +154,7 @@ function localTime(utc: string) {
 
 const flat = (c: Config, name: string) => ({
   name, niches: c.niches, footprints: c.footprints, blocklist: c.blocklist,
-  ...Object.fromEntries(NUMBERS.map(([s, k]) => [`${s}.${k}`, String(c[s][k])])),
+  ...Object.fromEntries(NUMBERS.map(([s, k]) => [`${s}.${k}`, String(c[s][k] ?? "")])),
   "schedule.enabled": Boolean(c.schedule.enabled), "schedule.run_at": String(c.schedule.run_at),
 }) as Record<string, string | string[] | boolean>;
 
@@ -172,7 +174,8 @@ function Form({ saved }: { saved: SettingsOut }) {
   }, [basis, draft, start]);
   const set = (key: string, value: string | string[] | boolean) => setDraft((d) => ({ ...d, [key]: value }));
   const changed = Object.keys(draft).filter((k) => JSON.stringify(draft[k]) !== JSON.stringify(start[k]));
-  const wrong = (key: string) => (/^\d+(\.\d+)?$/.test(String(draft[key]).trim()) ? null : "Please enter a number.");
+  const empty = (key: string) => MAY_BE_EMPTY.includes(key) && !String(draft[key]).trim();
+  const wrong = (key: string) => (empty(key) || /^\d+(\.\d+)?$/.test(String(draft[key]).trim()) ? null : "Please enter a number.");
   const bad = NUMBERS.some(([s, k]) => wrong(`${s}.${k}`)) || !(draft.niches as string[]).length || !(draft.footprints as string[]).length || !String(draft.name).trim();
 
   const save = useMutation({
@@ -182,7 +185,7 @@ function Form({ saved }: { saved: SettingsOut }) {
         if (key === "name") continue;
         const [section, field] = key.split(".") as [string, string | undefined];
         if (!field) changes[section] = draft[key];
-        else changes[section] = { ...(changes[section] as object | undefined), [field]: key.startsWith("schedule") ? draft[key] : Number(draft[key]) };
+        else changes[section] = { ...(changes[section] as object | undefined), [field]: key.startsWith("schedule") ? draft[key] : empty(key) ? null : Number(draft[key]) };
       }
       return ok(http.PUT("/api/settings", { body: { changes, name: changed.includes("name") ? String(draft.name).trim() : null } }));
     },

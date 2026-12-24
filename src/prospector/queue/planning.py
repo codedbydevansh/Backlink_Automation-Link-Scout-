@@ -50,17 +50,25 @@ async def estimate_run(
     except (ConfigError, SearchProviderError) as exc:
         return RunEstimate(0, 0, 0, None, None, waiting, str(exc))
     blocked = None
-    if plan.planned > plan.budget_left:
+    searches, budget_left, today = plan.planned, plan.budget_left, plan.today_left
+    if today is not None:  # the run stops there, and one on another day goes on
+        searches, budget_left = min(searches, today), min(budget_left, today)
+    if searches > plan.budget_left:
         blocked = (
-            f"This needs up to {plan.planned} searches, but the monthly budget has "
+            f"This needs up to {searches} searches, but the monthly budget has "
             f"{plan.budget_left} left."
         )
-    elif plan.account_left is not None and plan.planned > plan.account_left:
+    elif plan.account_left is not None and searches > plan.account_left:
         blocked = (
-            f"This needs up to {plan.planned} searches, but the account can pay for "
+            f"This needs up to {searches} searches, but the account can pay for "
             f"{plan.account_left}."
         )
+    elif plan.planned and today is not None and today < provider.pages_per_request:
+        blocked = (
+            f"Today's limit of {config.search.daily_budget} searches has {today} left, and the "
+            f"next query needs {provider.pages_per_request}. A new day starts at midnight UTC."
+        )
     return RunEstimate(
-        plan.planned, plan.already_run, plan.budget_left, plan.account_left, plan.cost_usd,
+        searches, plan.already_run, budget_left, plan.account_left, plan.cost_usd,
         waiting, blocked,
     )  # fmt: skip

@@ -25,7 +25,7 @@ MIN_POLITE_DELAY = 2.0  # seconds; the dashboard cannot go below it
 # section -> fields that may be changed here. Nothing else is accepted.
 EDITABLE: dict[str, tuple[str, ...]] = {
     "": ("niches", "footprints", "blocklist"),
-    "search": ("max_pages", "monthly_budget"),
+    "search": ("max_pages", "monthly_budget", "daily_budget"),
     "crawl": (
         "min_delay", "max_delay", "max_retries", "max_pages_per_site", "sample_articles",
         "recrawl_after_days",

@@ -123,8 +123,9 @@ Ollama, Google Sheets, Sentry and webhooks are off until you configure them; not
 | `search.location_code` / `language_code` | 2840 / en | DataForSEO: country (2840 = United States) and language of the search |
 | `search.max_pages` | 3 | Pages per query. Each page is 1 paid search with about 10 results (Google ignores requests for more) |
 | `search.monthly_budget` | 250 | Hard cap on paid searches per calendar month. Discovery also stops when the account is empty |
+| `search.daily_budget` | null | The same per day (UTC). Discovery stops cleanly when it is reached, and goes on with the next query on another day. With DataForSEO and the `phrase` form a search costs at most $0.004, so `25` means at most $0.10 a day |
 | `crawl.min_delay` / `max_delay` | 2 / 5 | Random gap (s) between requests to one site; kept in Redis so it holds across workers; a longer robots.txt `Crawl-delay` wins |
-| `crawl.max_pages_per_site` | 25 | Page budget per site |
+| `crawl.max_pages_per_site` | 25 | Page budget per site. A crawl that is cut off by it never replaces a better founded label |
 | `crawl.sample_articles` | 5 | Guest articles inspected per site |
 | `crawl.recrawl_after_days` | 30 | Discovery skips sites crawled more recently. Sites with status `skipped` are never queued again |
 | `classifier.dofollow_threshold` / `nofollow_threshold` | 0.8 / 0.2 | Observed followed-link ratio for each label |
@@ -197,9 +198,9 @@ All commands accept `--config path/to/config.yaml` (default: `$PROSPECTOR_CONFIG
 | Command | What it does |
 |---|---|
 | `prospector init-db` | Create or upgrade the schema (Alembic `upgrade head`). Safe to re-run. |
-| `prospector discover [--niche "digital marketing"] [--dry-run] [--no-seeds]` | Search for every niche × footprint (or one niche), merge seeds, drop blocklisted and recently crawled domains, store the rest as `new`. Prints the planned number of searches and what the account has left before it sends anything; `--dry-run` stops there. Queries already run this month are not paid for again. |
+| `prospector discover [--niche "digital marketing"] [--dry-run] [--no-seeds]` | Search for every niche × footprint (or one niche), merge seeds, drop blocklisted and recently crawled domains, store the rest as `new`. Prints the planned number of searches and what the account has left before it sends anything; `--dry-run` stops there. Queries already run this month are not paid for again. That includes a search that got no answer: it may have been charged, so it waits for the next month. |
 | `prospector run [--limit N] [--wait]` | Start a run over every `new` site: one queued job per domain, crawled by the Docker workers. `--wait` follows it to the end. `--workers N` starts workers in this process instead (Linux/macOS only). |
-| `prospector run --resume [--run-id ID]` | Continue the latest (or given) unfinished run after a crash. Sites of a killed worker are found and queued again (can take a minute). |
+| `prospector run --resume [--run-id ID]` | Continue the latest (or given) unfinished run after a crash, its search included. Sites of a killed worker are found and queued again (can take a minute). |
 | `prospector run --abandon-previous` | Close an unfinished run, drop its queued jobs, start fresh. |
 | `prospector retry-failed [--limit N] [--workers 0]` | Move dead-lettered sites (out of retries) into a new low-priority run. |
 | `prospector worker [--burst]` | One long-lived worker; what the Docker `worker` containers run. Does not start on Windows. |
@@ -307,8 +308,8 @@ Set `search.provider` in `config.yaml`. Two names are accepted:
   results from your balance: $0.004 for the first page of a query and $0.002 for each further
   page (live method, price list of 22 December 2026). All pages of a query come in one request.
   The first page includes a check for "poisoned" results, which Google shows to some automated
-  searches. For a hard limit in dollars, also set a daily limit in the
-  [DataForSEO panel](https://app.dataforseo.com/api-settings).
+  searches. `search.daily_budget` limits the searches of one day. For a second, hard limit in
+  dollars, set one in the [DataForSEO panel](https://app.dataforseo.com/api-settings).
 - `serpapi` (needs `SERPAPI_KEY`). Billed per search from a monthly plan.
 
 With the example config (3 niches, 6 footprints, 3 pages) one full discovery costs at most

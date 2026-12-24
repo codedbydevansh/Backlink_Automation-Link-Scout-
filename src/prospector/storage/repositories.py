@@ -134,6 +134,12 @@ def month_start(now: datetime | None = None) -> datetime:
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
+def day_start(now: datetime | None = None) -> datetime:
+    """Start of the day (UTC) that ``search.daily_budget`` counts."""
+    now = (now or utcnow()).astimezone(UTC)
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 # ------------------------------------------------------------------------ websites
 
 
@@ -461,7 +467,8 @@ class CrawlLogRepo:
 
 class SearchQueryRepo:
     """Every paid search has a row *before* it is sent, so that two programs never pay for the
-    same one, and so that a search without an answer still counts for the budget."""
+    same one, and so that a search without an answer still counts for the budget. It may have
+    been charged, so it is not sent again in the same month either."""
 
     STALE = timedelta(minutes=30)  # an answer takes 5 minutes at most: the program is gone
 
@@ -470,13 +477,14 @@ class SearchQueryRepo:
 
     def reserve(
         self, query: str, provider: str, pages: Iterable[int], budget: int,
-        now: datetime | None = None,
+        now: datetime | None = None, *, daily: int | None = None,
     ) -> Reservation:  # fmt: skip
         """Claim these pages of ``query``. Commit before sending anything."""
         now = now or utcnow()
         pages = list(pages)
         if self.s.get_bind().dialect.name == "postgresql":  # one at a time: the budget is shared
             self.s.execute(select(func.pg_advisory_xact_lock(727_001)))
+        lost = False
         for page in pages:
             row = self._newest(query, provider, page, now)
             if row is None:
@@ -485,10 +493,14 @@ class SearchQueryRepo:
                 return Reservation.TAKEN
             if row.state == SearchState.DONE.value:
                 return Reservation.DONE
-            row.state, row.cycle = SearchState.NO_ANSWER.value, None  # may be sent again
+            row.state, lost = SearchState.NO_ANSWER.value, True
         self.s.flush()
+        if lost:
+            return Reservation.NO_ANSWER
         if self.count_this_cycle(provider, now=now) + len(pages) > budget:
             return Reservation.NO_BUDGET
+        if daily is not None and self.count_today(provider, now=now) + len(pages) > daily:
+            return Reservation.NO_BUDGET_TODAY
         for page in pages:
             self.s.add(
                 SearchQuery(query=query, provider=provider, page=page, run_at=now,
@@ -509,8 +521,8 @@ class SearchQueryRepo:
             SearchQuery.cycle == _cycle(now),
             SearchQuery.state == SearchState.SENT.value,
         )
-        if charged:
-            lost = {"state": SearchState.NO_ANSWER.value, "cycle": None}
+        if charged:  # the row keeps its month, so the search is not sent again in it
+            lost = {"state": SearchState.NO_ANSWER.value}
             self.s.execute(update(SearchQuery).where(*mine).values(**lost))
         else:
             self.s.execute(delete(SearchQuery).where(*mine))
@@ -557,8 +569,9 @@ class SearchQueryRepo:
     def find_this_cycle(
         self, query: str, provider: str, page: int, now: datetime | None = None
     ) -> SearchQuery | None:
-        """The answer to this exact request in the current cycle, if there was one."""
-        return self._newest(query, provider, page, now, SearchState.DONE)
+        """This exact request in the current cycle, if it was sent: answered, or never answered
+        (``no_answer``) and perhaps charged. Either way it is not sent again."""
+        return self._newest(query, provider, page, now, SearchState.DONE, SearchState.NO_ANSWER)
 
     def already_run_this_cycle(
         self, query: str, provider: str, page: int, now: datetime | None = None
@@ -567,7 +580,13 @@ class SearchQueryRepo:
 
     def count_this_cycle(self, provider: str | None = None, now: datetime | None = None) -> int:
         """Searches paid for, being sent now, or perhaps paid for (no answer)."""
-        stmt = select(func.count(SearchQuery.id)).where(SearchQuery.run_at >= month_start(now))
+        return self._count_since(month_start(now), provider)
+
+    def count_today(self, provider: str | None = None, now: datetime | None = None) -> int:
+        return self._count_since(day_start(now), provider)
+
+    def _count_since(self, start: datetime, provider: str | None) -> int:
+        stmt = select(func.count(SearchQuery.id)).where(SearchQuery.run_at >= start)
         if provider:
             stmt = stmt.where(SearchQuery.provider == provider)
         return self.s.execute(stmt).scalar_one()
@@ -576,8 +595,10 @@ class SearchQueryRepo:
 class Reservation(Enum):
     OK = "send it"
     DONE = "answered already this month"
+    NO_ANSWER = "sent already this month, but never answered"
     TAKEN = "somebody else is sending it"
     NO_BUDGET = "the monthly budget is used up"
+    NO_BUDGET_TODAY = "the daily budget is used up"
 
 
 def _cycle(at: datetime) -> str:

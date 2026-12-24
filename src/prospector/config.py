@@ -117,6 +117,7 @@ class SearchConfig(_Strict):
     provider: Literal["serpapi", "dataforseo"] = "serpapi"
     max_pages: int = Field(3, ge=1, le=10)
     monthly_budget: int = Field(250, ge=0, description="Max paid searches (pages) per month")
+    daily_budget: int | None = Field(None, ge=0, description="The same per day (UTC); null = none")
     variants: list[Literal["phrase", "intitle", "inurl"]] | None = Field(
         None, min_length=1, description="Query forms; null = all, or phrase only for dataforseo"
     )

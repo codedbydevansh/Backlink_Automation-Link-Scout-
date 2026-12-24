@@ -120,10 +120,12 @@ def discover(
             queries = build_queries(niches, cfg.footprints, cfg.search.query_variants)
             for q in queries:
                 typer.echo(q.query)
+            limit = cfg.search.daily_budget
+            daily = "" if limit is None else f", daily limit {limit}"
             typer.echo(
                 f"\n{len(queries)} queries x up to {cfg.search.max_pages} pages = at most "
                 f"{len(queries) * cfg.search.max_pages} searches "
-                f"(monthly budget {cfg.search.monthly_budget}). Nothing was sent."
+                f"(monthly budget {cfg.search.monthly_budget}{daily}). Nothing was sent."
             )
             if cfg.search.provider == "dataforseo":
                 from prospector.discovery.providers.dataforseo import estimate_cost

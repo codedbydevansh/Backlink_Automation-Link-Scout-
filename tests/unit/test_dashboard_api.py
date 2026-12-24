@@ -337,6 +337,26 @@ def test_a_run_over_budget_is_refused(client, provider) -> None:
     assert provider.sent == [] and client.get("/api/runs").json()["total"] == 0
 
 
+def test_the_daily_limit_can_be_set_and_taken_away(client, provider) -> None:
+    def save(value) -> dict:
+        body = {"changes": {"search": {"daily_budget": value}}, "name": None}
+        answer = client.put("/api/settings", json=body)
+        assert answer.status_code == 200, answer.text
+        return answer.json()["config"]["search"]
+
+    assert client.get("/api/settings").json()["config"]["search"]["daily_budget"] is None
+    assert save(3)["daily_budget"] == 3
+    body = {"niches": ["seo", "ai"], "pages": 2}  # 4 searches, 3 allowed today
+    estimate = client.post("/api/runs/estimate", json=body).json()
+    assert (estimate["searches"], estimate["budget_left"], estimate["blocked"]) == (3, 3, None)
+    assert save(0)["daily_budget"] == 0
+    blocked = client.post("/api/runs/estimate", json=body).json()["blocked"]
+    assert "Today's limit of 0 searches" in blocked and "midnight UTC" in blocked
+    assert client.post("/api/runs", json=body).status_code == 409 and provider.sent == []
+    assert save(None)["daily_budget"] is None
+    assert client.post("/api/runs/estimate", json=body).json()["searches"] == 4
+
+
 def test_retry_only_takes_temporary_failures(client, factory, conn, handler) -> None:
     with session_scope(factory) as s:
         s.add(CrawlRun(run_id="old", status="completed"))
