@@ -81,7 +81,11 @@ def create_app(
         yield
         live.stop()
 
-    problems = {code: {"model": api.Problem} for code in (400, 401, 403, 404, 409, 422)}
+    problems: dict[int | str, dict] = {
+        code: {"model": api.Problem} for code in (400, 401, 403, 404, 409, 422)
+    }
+    # Python 3.13 gave this code a new name; web/openapi.json must not depend on the version
+    problems[422]["description"] = "Unprocessable Content"
     app = FastAPI(
         title="Waypost", version="1", lifespan=lifespan, docs_url=None, redoc_url=None,
         openapi_url=None, responses=problems,

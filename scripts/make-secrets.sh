@@ -30,7 +30,7 @@ for name in POSTGRES_PASSWORD REDIS_PASSWORD; do
 done
 
 here='(localhost|127\.0\.0\.1)'
-if value DATABASE_URL | grep -Eq "^$|//prospector(_app)?:[^@]*@$here[:/]" || [ -z "$(value DATABASE_URL)" ]; then
+if value DATABASE_URL | grep -Eq "^$|//prospector(_app)?:[^@]*@${here}[:/]" || [ -z "$(value DATABASE_URL)" ]; then
   set_line DATABASE_URL "postgresql+psycopg://prospector_app:$(value POSTGRES_PASSWORD)@localhost:$(port POSTGRES_PORT 55432)/prospector"
   echo "DATABASE_URL: set"
 else
