@@ -18,6 +18,7 @@ from prospector.discovery.providers.base import (
 )
 from prospector.queue import control, discovery_job
 from prospector.queue.checkpoint import RunRepo
+from prospector.queue.connection import SafeJob, get_queues
 from prospector.queue.control import (
     ActiveRunError,
     RunConflictError,
@@ -26,6 +27,8 @@ from prospector.queue.control import (
 )
 from prospector.queue.jobs import WorkerContext, set_worker_context
 from prospector.queue.locks import DomainLock
+from prospector.queue.run_state import discovery_lock_name
+from prospector.queue.runner import resume_run
 from prospector.queue.workers import make_worker
 from prospector.storage import app_settings, audit
 from prospector.storage.db import make_session_factory, session_scope
@@ -585,3 +588,81 @@ def test_adding_many_items_is_one_statement_and_keeps_known_ones(factory) -> Non
         assert runs.get(run.run_id).total == len(ids)
         done = select(func.count()).select_from(RunItem).where(RunItem.state == "done")
         assert s.execute(done).scalar_one() == 10  # untouched
+
+
+# ----------------------------------------------- resume from the command line (issue 7)
+
+
+def jobs(conn) -> list[str]:
+    ids = [i for q in get_queues(conn) for i in q.job_ids]
+    return sorted(SafeJob.fetch(i, connection=conn).func_name.rsplit(".", 1)[-1] for i in ids)
+
+
+def lose_everything(conn) -> None:
+    """Redis starts again without its data."""
+    conn.flushdb()
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_resume_starts_a_lost_search_again(
+    factory, conn, config, handler, provider, paused
+) -> None:
+    with session_scope(factory) as s:  # no site is waiting: the search is all there is
+        s.query(Website).delete()
+    run_id = control.request_run(factory, conn, config, pages=1)
+    if paused:
+        control.pause(factory, conn, run_id)
+    lose_everything(conn)
+    plan = resume_run(factory, conn, config)
+    assert (plan.run_id, plan.items, plan.searching) == (run_id, 0, True)
+    run = run_of(factory, run_id)
+    assert run.status in ("queued", "running") and run.phase == "discovery"
+    assert jobs(conn) == ["run_discovery"]
+    work(conn)
+    run = run_of(factory, run_id)
+    assert (run.status, run.phase, run.searches_used) == ("completed", "crawl", 2)
+    assert len(handler.calls) == 4  # the sites that the search found
+
+
+def test_resume_queues_the_search_and_the_waiting_sites(
+    factory, conn, config, handler, provider
+) -> None:
+    run_id = control.request_run(factory, conn, config, pages=1)
+    lose_everything(conn)
+    plan = resume_run(factory, conn, config)
+    assert plan.items == 4 and jobs(conn) == ["process_domain"] * 4 + ["run_discovery"]
+    work(conn)
+    assert status(factory, run_id) == "completed" and len(handler.calls) == 8
+    assert len(provider.sent) == 2
+
+
+def test_resume_leaves_a_search_alone_that_is_running(factory, conn, config, provider) -> None:
+    run_id = control.request_run(factory, conn, config, pages=1)
+    lose_everything(conn)
+    lock = DomainLock(conn, discovery_lock_name(run_id), 3)
+    assert lock.acquire()
+    lock.keep_alive()  # a worker is at it
+    try:
+        assert resume_run(factory, conn, config).searching
+        assert "run_discovery" not in jobs(conn)
+    finally:
+        lock.release()
+    assert status(factory, run_id) != "completed"
+
+
+def test_resume_after_the_searching_worker_was_killed(factory, conn, config, provider) -> None:
+    run_id = control.request_run(factory, conn, config, pages=1)
+    lose_everything(conn)
+    # killed a moment ago: its lock is still there, but nobody renews it
+    assert DomainLock(conn, discovery_lock_name(run_id), 1).acquire()
+    resume_run(factory, conn, config)
+    assert "run_discovery" in jobs(conn)
+
+
+def test_resume_searches_only_in_the_search_phase(factory, conn, config, handler, provider) -> None:
+    run_id = control.request_run(factory, conn, config)  # no search was asked for
+    lose_everything(conn)
+    assert resume_run(factory, conn, config).searching is False
+    assert jobs(conn) == ["process_domain"] * 4
+    work(conn)
+    assert status(factory, run_id) == "completed" and provider.sent == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
@@ -12,11 +13,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from prospector.config import AppConfig
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.connection import DEFAULT_PRIORITY
-from prospector.queue.control import ActiveRunError, create_run
+from prospector.queue.control import ActiveRunError, create_run, enqueue_discovery
 from prospector.queue.dlq import DeadLetterRepo
 from prospector.queue.enqueue import clear_queues, enqueue_domain, find_orphans
+from prospector.queue.locks import lock_ms_left
+from prospector.queue.run_state import discovery_lock_name
 from prospector.storage.db import session_scope
-from prospector.storage.models import RunStatus, SiteStatus
+from prospector.storage.models import RunPhase, RunStatus, SiteStatus
 from prospector.storage.repositories import WebsiteRepo
 
 log = structlog.get_logger(__name__)
@@ -44,6 +47,7 @@ class RunPlan:
     enqueued: int = 0
     already_queued: int = 0
     resumed: bool = False
+    searching: bool = False  # the search of this run is not finished: it goes on
     domains: list[str] = field(default_factory=list)
 
 
@@ -114,6 +118,19 @@ def start_run(
     return plan
 
 
+def _search_is_running(conn: Redis, run_id: str, lock_ttl: float) -> bool:
+    """A live worker keeps renewing the lock of its search; that of a killed one runs out."""
+    name = discovery_lock_name(run_id)
+    left, waited = lock_ms_left(conn, name), 0.0
+    while left and waited <= lock_ttl + 1:
+        time.sleep(0.5)
+        waited += 0.5
+        before, left = left, lock_ms_left(conn, name)
+        if left > before:
+            return True
+    return left > 0
+
+
 def resume_run(
     factory: sessionmaker[Session],
     conn: Redis,
@@ -121,7 +138,8 @@ def resume_run(
     *,
     run_id: str | None = None,
 ) -> RunPlan:
-    """Re-enqueue every unfinished item of ``run_id`` (default: latest unfinished run).
+    """Re-enqueue every unfinished item of ``run_id`` (default: latest unfinished run), and
+    its search if that is not finished. Searches that were paid for are not repeated.
 
     Jobs still waiting in Redis, or running in a live worker, are left alone. Jobs whose
     worker was killed are replaced; telling them apart can take ``queue.lock_ttl`` seconds.
@@ -136,12 +154,18 @@ def resume_run(
         items = runs.unfinished_items(run.run_id)
         if run.status in (RunStatus.PAUSED.value, RunStatus.FAILED.value):
             runs.set_status(run, RunStatus.RUNNING, message="")
-        plan = RunPlan(run_id=run.run_id, items=len(items), resumed=True)
+        searching = run.phase == RunPhase.DISCOVERY.value
+        plan = RunPlan(run.run_id, items=len(items), resumed=True, searching=searching)
 
     domains = [domain for _, domain in items]
     orphans = find_orphans(conn, domains, config.queue.lock_ttl)
     _enqueue_all(conn, config, plan, domains, priority=DEFAULT_PRIORITY, abandoned=orphans)
-    log.info("run.resumed", run_id=plan.run_id, items=plan.items, enqueued=plan.enqueued)
+    if searching and not _search_is_running(conn, plan.run_id, config.queue.lock_ttl):
+        enqueue_discovery(conn, plan.run_id)  # one too many does no harm: it finds nothing to do
+    log.info(
+        "run.resumed", run_id=plan.run_id, items=plan.items, enqueued=plan.enqueued,
+        searching=searching,
+    )  # fmt: skip
     if not items:
         with session_scope(factory) as s:
             RunRepo(s).finish_if_done(plan.run_id)

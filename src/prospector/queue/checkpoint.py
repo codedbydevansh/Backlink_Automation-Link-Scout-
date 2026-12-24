@@ -20,6 +20,7 @@ from prospector.storage.models import (
     CrawlRun,
     ItemState,
     RunItem,
+    RunPhase,
     RunStatus,
     Website,
     utcnow,
@@ -102,6 +103,8 @@ class RunRepo:
         run = self.lock(run_id)
         if run is None or self.unfinished_count(run_id):
             return False
+        if run.status in ACTIVE_RUN_STATES and run.phase == RunPhase.DISCOVERY.value:
+            return False  # no sites yet, but the search is still to come
         if run.status in ACTIVE_RUN_STATES:
             self.set_status(run, RunStatus.COMPLETED, now=now)
         return True

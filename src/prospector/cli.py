@@ -295,10 +295,11 @@ def run(
     typer.echo(
         f"{verb} run {plan.run_id}: {plan.items} site(s), {plan.enqueued} enqueued, "
         f"{plan.already_queued} already in the queue."
+        + (" Its search goes on and may add more." if plan.searching else "")
     )
-    if workers and plan.items:
+    if workers and (plan.items or plan.searching):
         _drain_with_workers(app_ctx, conn, workers)
-    elif plan.items:
+    elif plan.items or plan.searching:
         _warn_without_workers(conn)
         if wait:
             from prospector.smoke import wait_for_run
