@@ -88,10 +88,11 @@ jobs:
         run: |
           npx playwright install --with-deps --only-shell chromium
           uv run --project .. prospector seed-demo
-          uv run --project .. prospector dashboard --demo &
+          # not with "uv run": while that runs, uv cannot tidy its cache at the end of the job
+          ../.venv/bin/prospector dashboard --demo &
           curl --retry 30 --retry-connrefused --retry-delay 1 -s http://127.0.0.1:8700/api/health
           npx playwright test --project=demo --workers=1
-          DASHBOARD_PASSWORD=only-for-tests uv run --project .. prospector dashboard --demo --port 8702 &
+          DASHBOARD_PASSWORD=only-for-tests ../.venv/bin/prospector dashboard --demo --port 8702 &
           curl --retry 30 --retry-connrefused --retry-delay 1 -s http://127.0.0.1:8702/api/session
           npx playwright test --project=login
 
