@@ -557,7 +557,7 @@ def store_result(
             crawled_at=utcnow(),
         )
         if extraction is not None:
-            _store_extraction(repos, website_id, extraction)
+            _store_extraction(repos, website_id, extraction, partial=result.budget_exhausted)
             if not result.budget_exhausted:  # we looked everywhere: what is gone is gone
                 if extraction.guidelines is None:
                     repos.guest_post_pages.prune(website_id, None)
@@ -567,7 +567,21 @@ def store_result(
                     )
 
 
-def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None:
+def _knew_more(repos: Repos, website_id: int, ex: SiteExtraction) -> bool:
+    """For a crawl that ran out of pages: does the label we have rest on better evidence? Then
+    "we did not get that far" must not replace it."""
+    old, new = repos.link_policies.get(website_id), ex.classification
+    if old is None or new is None:
+        return False
+    if old.observed_ratio is not None and not old.guest_articles:
+        return False  # from a version that did not ask whether a guest wrote the articles
+    before = old.confidence if old.auto_confidence is None else old.auto_confidence
+    return (before, old.guest_articles) > (new.confidence, new.observed.articles)
+
+
+def _store_extraction(
+    repos: Repos, website_id: int, ex: SiteExtraction, *, partial: bool = False
+) -> None:
     info = ex.info
     repos.websites.set_info(
         website_id, site_name=info.site_name, language=info.language, country=info.country
@@ -588,6 +602,10 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
         if len(contact.value) > MAX_CONTACT_LENGTH:
             continue  # a cut-off address or form URL would be wrong; better none
         repos.contacts.upsert(website_id, contact.type, contact.value, contact.source_url)
+    # the sample articles and the label that rests on them: replaced together or not at all
+    if partial and _knew_more(repos, website_id, ex):
+        repos.link_policies.doubt(website_id, ex.classification.label)
+        return
     for article in ex.articles:
         outbound, dofollow, nofollow = article.counts(BODY_ZONES)
         _, dofollow_domains, nofollow_domains = article.domain_counts(BODY_ZONES)
@@ -607,7 +625,10 @@ def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None
         )
     repos.sample_articles.prune(website_id, [a.url for a in ex.articles])
     if (c := ex.classification) is not None:
-        repos.link_policies.save_classification(website_id, **c.as_policy_fields())
+        fields = c.as_policy_fields()
+        if partial:
+            fields["weak_evidence"] = c.weak or "the page limit was reached before the end"
+        repos.link_policies.save_classification(website_id, **fields)
 
 
 def page_saver(folder: Path) -> Callable[[str, FetchedPage], None]:

@@ -274,6 +274,18 @@ class LinkPolicyRepo:
             fields["needs_review"] = auto not in (existing.manual_label, None, "unknown")
         return self.upsert(website_id, **fields)
 
+    def doubt(self, website_id: int, seen: FinalLabel | str) -> None:
+        """A crawl that was cut short saw ``seen``. That is no new label, but if it says
+        something else than the one we have, a person should look (unless one already did)."""
+        seen, policy = _enum_value(FinalLabel, seen), self.get(website_id)
+        if policy is None or policy.manual_label is not None:
+            return
+        if seen in (policy.final_label, FinalLabel.UNKNOWN.value):
+            return
+        policy.needs_review = True
+        policy.weak_evidence = f"a later crawl, cut short, suggests {seen}"
+        self.s.flush()
+
     def apply_review(
         self,
         website_id: int,

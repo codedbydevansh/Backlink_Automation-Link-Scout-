@@ -48,7 +48,8 @@ class ReviewItem:
             return "no usable link evidence found"
         if p.observed_ratio is None:
             return "stated policy only, too few links observed"
-        if p.needs_review and p.stated_policy != "not_mentioned":
+        said = {"sponsored": "nofollow", "ugc": "nofollow"}.get(p.stated_policy, p.stated_policy)
+        if p.needs_review and said not in ("not_mentioned", p.final_label):
             return f"stated {p.stated_policy} disagrees with observed {p.final_label}"
         if p.weak_evidence:
             return p.weak_evidence

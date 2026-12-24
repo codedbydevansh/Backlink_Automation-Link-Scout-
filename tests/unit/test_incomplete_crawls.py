@@ -17,6 +17,7 @@ from prospector.outputs.causes import cause_of
 from prospector.storage.db import make_session_factory, session_scope
 from prospector.storage.models import SiteStatus
 from prospector.storage.repositories import Repos
+from prospector.storage.review import review_queue
 
 HTML = {"content-type": "text/html"}
 CONFIG = AppConfig(
@@ -67,9 +68,9 @@ class Site:
             return httpx.Response(200, headers=HTML, text=pages[path])
         return httpx.Response(404, headers=HTML)
 
-    async def crawl(self):
+    async def crawl(self, max_pages: int | None = None):
         return await crawl_domain(
-            "site.com", CONFIG, "a@b.co", log_fetch=lambda *_: None,
+            "site.com", CONFIG, "a@b.co", log_fetch=lambda *_: None, max_pages=max_pages,
             transport=httpx.MockTransport(self), limiter=DomainRateLimiter(0, 0),
         )  # fmt: skip
 
@@ -204,3 +205,110 @@ async def test_what_is_gone_from_a_site_goes_from_the_database(site, engine) -> 
     site.fail = {"/write-for-us/": 404, "/contact/": 404}
     contacts, pages = await crawl_and_store()
     assert contacts == [] and pages == []
+
+
+# ------------------------------------------------------------- the page limit (issue 8)
+
+
+class Known:
+    """The site in the database: crawl it with a page limit, then look at what is stored."""
+
+    def __init__(self, site: Site, engine) -> None:
+        self.site, self.factory = site, make_session_factory(engine)
+        with session_scope(self.factory) as s:
+            self.id = Repos(s).websites.upsert("site.com", status="new")
+
+    async def crawl(self, max_pages: int | None = None):
+        result = await self.site.crawl(max_pages)
+        store_result(self.factory, self.id, result, extract_result(result))
+        return result
+
+    def policy(self):
+        with session_scope(self.factory) as s:
+            policy = Repos(s).link_policies.get(self.id)
+            s.expunge(policy)
+            return policy
+
+    def stored(self) -> tuple[str, float, int]:
+        with session_scope(self.factory) as s:
+            articles = Repos(s).sample_articles.for_site(self.id)
+        return self.policy().final_label, self.policy().confidence, len(articles)
+
+
+@pytest.fixture
+def known(site, engine) -> Known:
+    return Known(site, engine)
+
+
+@pytest.mark.parametrize("limit", [4, 5, 6, 7])
+async def test_a_crawl_cut_off_by_the_page_limit_keeps_the_better_label(known, limit) -> None:
+    await known.crawl()
+    before = known.stored()
+    assert before == ("dofollow", 0.7, 5)
+    assert (await known.crawl(max_pages=limit)).budget_exhausted
+    assert known.stored() == before
+    assert known.policy().needs_review is False
+
+
+async def test_a_cut_off_crawl_with_better_evidence_counts(known) -> None:
+    await known.crawl(max_pages=5)
+    assert known.stored() == ("dofollow", 0.5, 1)
+    await known.crawl(max_pages=6)
+    assert known.stored() == ("dofollow", 0.6, 2)
+    await known.crawl()
+    assert known.stored() == ("dofollow", 0.7, 5)
+
+
+async def test_the_first_crawl_is_stored_and_says_that_it_is_partial(known) -> None:
+    await known.crawl(max_pages=6)
+    assert known.policy().weak_evidence == "the page limit was reached before the end"
+    await known.crawl()  # the whole site: nothing partial any more
+    assert known.policy().weak_evidence is None
+
+
+async def test_a_complete_crawl_may_lower_the_label(known) -> None:
+    await known.crawl()
+    known.site.fail["/category/"] = 404  # the guest posts are really gone
+    assert not (await known.crawl()).budget_exhausted
+    assert known.stored() == ("unknown", 0.0, 0)
+
+
+async def test_a_cut_off_crawl_that_contradicts_the_label_asks_a_person(known, monkeypatch) -> None:
+    await known.crawl()
+    nofollow = ARTICLE.replace("<a href", '<a rel="nofollow" href')
+    monkeypatch.setitem(globals(), "ARTICLE", nofollow)
+    await known.crawl(max_pages=6)
+    assert known.stored() == ("dofollow", 0.7, 5)  # not everything was seen: no new label
+    assert known.policy().needs_review is True
+    assert known.policy().weak_evidence == "a later crawl, cut short, suggests nofollow"
+    with session_scope(known.factory) as s:
+        assert [i.why() for i in review_queue(s)] == [known.policy().weak_evidence]
+
+
+async def test_the_review_page_names_the_real_reason(known) -> None:
+    """The site says dofollow and so do its links: the doubt is something else."""
+    await known.crawl(max_pages=5)
+    with session_scope(known.factory) as s:
+        Repos(s).link_policies.get(known.id).stated_policy = "dofollow"
+        s.flush()
+        assert [i.why() for i in review_queue(s)] == ["only one guest article"]
+
+
+async def test_a_label_set_by_hand_survives_a_cut_off_crawl(known) -> None:
+    await known.crawl()
+    with session_scope(known.factory) as s:
+        Repos(s).link_policies.apply_review(known.id, "dofollow", actor="Dev")
+    await known.crawl(max_pages=4)
+    assert known.stored() == ("dofollow", 1.0, 5)
+    assert known.policy().manual_label == "dofollow" and not known.policy().needs_review
+
+
+async def test_a_label_from_the_old_rules_is_not_protected(known) -> None:
+    """Before guest articles were told apart, labels rested on any article at all."""
+    await known.crawl()
+    with session_scope(known.factory) as s:
+        old = Repos(s).link_policies.get(known.id)
+        old.confidence = old.auto_confidence = 0.9
+        old.guest_articles = 0
+    await known.crawl(max_pages=6)
+    assert known.stored() == ("dofollow", 0.6, 2)
