@@ -478,3 +478,30 @@ async def test_logged_time_is_the_request_not_the_wait() -> None:
 async def test_robots_redirect_loop_counts_as_no_rules(clock) -> None:
     mount(respx.mock, {"/robots.txt": html("", 302, location="/robots.txt")}, clock=clock)
     assert (await crawl(clock, max_pages_per_site=2)).status == SiteStatus.CRAWLED
+
+
+@respx.mock
+def test_a_crawl_without_its_lock_stops_and_stores_nothing(engine) -> None:
+    """BUG-06: another worker may be at the site by now."""
+    from prospector.queue.jobs import LockLostError
+
+    class Lock:
+        def __init__(self) -> None:
+            self.asked = 0
+
+        @property
+        def lost(self) -> bool:
+            self.asked += 1
+            return self.asked > 3
+
+    mount(respx.mock)
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        wid = Repos(s).websites.upsert(DOMAIN, status="new")
+    cfg = make_config(min_delay=0, max_delay=0, js_fallback=False)
+    ctx = WorkerContext(cfg, factory, None, crawl_site, EMAIL, lock=Lock())
+    with pytest.raises(LockLostError):
+        crawl_site(DOMAIN, "run-l", ctx)
+    with session_scope(factory) as s:
+        assert Repos(s).websites.get(DOMAIN).status == "new"
+        assert Repos(s).sample_articles.for_site(wid) == []

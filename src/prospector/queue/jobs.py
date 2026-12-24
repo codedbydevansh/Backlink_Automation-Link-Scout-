@@ -51,6 +51,10 @@ class DomainBusyError(Exception):
     """Another live worker is crawling this domain: try again later."""
 
 
+class LockLostError(Exception):
+    """Another worker may be crawling this site now. Tried again later."""
+
+
 class PermanentError(Exception):
     """Retrying cannot help (e.g. the domain no longer exists in the DB)."""
 
@@ -66,6 +70,7 @@ class WorkerContext:
     alert_webhook_url: str | None = None
     # re-reads the configuration, so settings changed in the dashboard apply to the next site
     reload_config: Callable[[], AppConfig] | None = None
+    lock: DomainLock | None = None  # of the site in work
 
     def refresh(self) -> None:
         if self.reload_config is not None:
@@ -167,6 +172,7 @@ def _process_domain(domain: str, run_id: str, job) -> str:
         log.warning("job.locked", reason="another worker holds this domain")
         raise DomainBusyError(f"{domain} is being crawled by another worker")
     lock.keep_alive()
+    wc.lock = lock
     try:
         try:
             website_id = _website_id(wc, domain)
@@ -205,6 +211,7 @@ def _process_domain(domain: str, run_id: str, job) -> str:
         _after_item(wc, run_id, dead=False)
         return str(result) if result is not None else "done"
     finally:
+        wc.lock = None
         lock.release()
 
 

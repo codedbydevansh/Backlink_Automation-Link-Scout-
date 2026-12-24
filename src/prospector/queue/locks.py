@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 
 import structlog
 from redis import Redis
@@ -31,12 +32,21 @@ class DomainLock:
         )
         self.acquired = False
         self._stop = threading.Event()
+        self._renewed = time.monotonic()
+        self._gone = False
         self._thread: threading.Thread | None = None
 
     def acquire(self, wait: float = 0) -> bool:
         """Take the lock, waiting up to ``wait`` seconds for a holder to finish or expire."""
         self.acquired = bool(self._lock.acquire(blocking=wait > 0, blocking_timeout=wait or None))
+        self._renewed = time.monotonic()
         return self.acquired
+
+    @property
+    def lost(self) -> bool:
+        """Somebody else may work on the site by now: Redis was away for longer than the lock
+        lasts, or it lost the lock."""
+        return self._gone or time.monotonic() - self._renewed > self.ttl
 
     def keep_alive(self) -> None:
         """Renew the lock every third of its lifetime until :meth:`release`."""
@@ -45,9 +55,12 @@ class DomainLock:
 
     def _renew(self) -> None:
         while not self._stop.wait(self.ttl / 3):
+            asked = time.monotonic()
             try:
                 self._lock.reacquire()
+                self._renewed = asked
             except LockError:
+                self._gone = True
                 log.error("lock.lost", locked_domain=self.domain)
                 return
             except RedisError as exc:  # short outage: try again at the next tick

@@ -229,8 +229,9 @@ class GuestPostPageRepo:
         values = {"website_id": website_id, "url": url, **fields, "updated_at": utcnow()}
         return upsert(self.s, GuestPostPage, values, ["website_id", "url"])
 
-    def prune(self, website_id: int, keep_url: str) -> int:
-        """Drop the page's earlier addresses (http:// before https://, a moved page...)."""
+    def prune(self, website_id: int, keep_url: str | None) -> int:
+        """Drop the page's earlier addresses (http:// before https://, a moved page...), or
+        with None all of them: the site has no such page (any more)."""
         stmt = delete(GuestPostPage).where(
             GuestPostPage.website_id == website_id, GuestPostPage.url != keep_url
         )
@@ -368,6 +369,14 @@ class ContactRepo:
             "found_at": found_at or utcnow(),
         }
         return upsert(self.s, Contact, values, ["website_id", "type", "value"])
+
+    def prune(self, website_id: int, keep: Iterable[tuple[str, str]]) -> int:
+        """Delete the site's contacts that a complete crawl did not find again."""
+        kept = {(str(t), v.strip().lower()) for t, v in keep}
+        gone = [c for c in self.for_site(website_id) if (c.type, c.value.lower()) not in kept]
+        for contact in gone:
+            self.s.delete(contact)
+        return len(gone)
 
     def count_older_than(self, cutoff: datetime) -> int:
         stmt = select(func.count()).select_from(Contact).where(Contact.found_at < cutoff)

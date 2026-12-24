@@ -140,6 +140,7 @@ class SiteCrawlResult:
     article_source: str | None = None
     pages_fetched: int = 0
     budget_exhausted: bool = False
+    contacts_unread: bool = False  # a contact page is there, but we could not read it
 
     def stop(self, status: SiteStatus, reason: str, evidence: str | None = None):
         self.status, self.reason, self.evidence = status, reason, evidence
@@ -155,6 +156,7 @@ class SiteCrawler:
         self.config = config
         self.f = fetcher
         self.unanswered: dict[str, list[str]] = {}  # stage -> temporary problems
+        self.contacts_unread = False
 
     async def crawl(self) -> SiteCrawlResult:
         res = SiteCrawlResult(self.domain)
@@ -163,6 +165,7 @@ class SiteCrawler:
         except PageBudgetExceededError:
             res.budget_exhausted = True  # keep what we have
         res.pages_fetched = self.f.pages_fetched
+        res.contacts_unread = self.contacts_unread
         return res
 
     async def _crawl(self, res: SiteCrawlResult) -> None:
@@ -432,6 +435,8 @@ class SiteCrawler:
         """The page, or None. Temporary problems are remembered in ``unanswered``."""
         page = await self._get(url, stage, html_only=html_only)
         if isinstance(page, Miss):
+            if stage in ("contact", "about") and not page.gone:
+                self.contacts_unread = True
             if page.temporary:
                 self.unanswered.setdefault(stage, []).append(page.reason)
             return None
@@ -553,6 +558,13 @@ def store_result(
         )
         if extraction is not None:
             _store_extraction(repos, website_id, extraction)
+            if not result.budget_exhausted:  # we looked everywhere: what is gone is gone
+                if extraction.guidelines is None:
+                    repos.guest_post_pages.prune(website_id, None)
+                if not result.contacts_unread:
+                    repos.contacts.prune(
+                        website_id, [(c.type, c.value) for c in extraction.contacts]
+                    )
 
 
 def _store_extraction(repos: Repos, website_id: int, ex: SiteExtraction) -> None:
@@ -664,7 +676,7 @@ def crawl_site(domain: str, run_id: str, ctx: Any) -> str:
 
 def _crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     from prospector.queue.checkpoint import RunRepo
-    from prospector.queue.jobs import PermanentError
+    from prospector.queue.jobs import LockLostError, PermanentError
     from prospector.queue.run_state import stop_check
 
     if not ctx.contact_email:
@@ -684,6 +696,16 @@ def _crawl_site(domain: str, run_id: str, ctx: Any) -> str:
     if ctx.config.crawl.js_fallback and PlaywrightRenderer.available():
         renderer = PlaywrightRenderer(build_user_agent(ctx.contact_email), ctx.config.crawl.timeout)
 
+    stopped = stop_check(ctx.session_factory, run_id)
+
+    def before_page() -> None:
+        stopped()
+        still_ours()
+
+    def still_ours() -> None:
+        if ctx.lock is not None and ctx.lock.lost:
+            raise LockLostError(f"{domain}: lost the lock, another worker may have it")
+
     db_log = _db_logger(ctx.session_factory, website_id, run_id)
     result = asyncio.run(
         crawl_domain(
@@ -695,11 +717,12 @@ def _crawl_site(domain: str, run_id: str, ctx: Any) -> str:
             limiter=limiter,
             max_pages=max_pages,
             on_page=page_saver(data_dir() / "pages" / run_id / domain) if save_pages else None,
-            before_page=stop_check(ctx.session_factory, run_id),
+            before_page=before_page,
             found_url=found_url,
         )
     )
     extraction = extract_result(result, _summariser(ctx), ctx.config.classifier, db_log)
+    still_ours()
     with logged_stage(db_log, "store", result.base_url):
         store_result(ctx.session_factory, website_id, result, extraction)
     log.info(

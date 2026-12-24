@@ -6,9 +6,11 @@ Every domain stored in the database goes through :func:`normalise_domain`, so th
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import idna
 import tldextract
 
 # Offline extractor: uses the Public Suffix List snapshot bundled with tldextract,
@@ -51,6 +53,9 @@ def _split(url: str) -> tuple[str, str]:
 def _to_ascii(host: str) -> str:
     """Convert an IDN host to its punycode (ASCII) form."""
     try:
+        if not host.isascii():  # the current standard: "straße.de" is not "strasse.de"
+            with contextlib.suppress(idna.IDNAError):  # emoji and other old names
+                return idna.encode(host, uts46=True, transitional=False).decode("ascii")
         return host.encode("idna").decode("ascii").lower()
     except UnicodeError as exc:
         raise InvalidDomainError(f"invalid internationalised domain: {host!r}") from exc

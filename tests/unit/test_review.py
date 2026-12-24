@@ -299,3 +299,18 @@ def test_cli_missing_tables(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{(tmp_path / 'empty.db').as_posix()}")
     result = _invoke("--list")
     assert result.exit_code == 2 and "prospector init-db" in result.output
+
+
+def test_a_long_queue_needs_few_questions(queue_db: Repos) -> None:
+    """BUG-08: it asked the database twice per site, 13 seconds for 3,899 sites."""
+    from sqlalchemy import event
+
+    for n in range(60):
+        site = add_site(queue_db, f"more-{n}.com", "unknown", 0.0)
+        queue_db.sample_articles.upsert(site, f"https://more-{n}.com/a-b-c/", title="T")
+    asked = []
+    engine = queue_db.session.get_bind()
+    event.listen(engine, "before_cursor_execute", lambda *a: asked.append(a[2]))
+    items = review_queue(queue_db.session)
+    assert len(items) == 64 and len(asked) <= 4
+    assert next(i for i in items if i.domain == "more-7.com").articles[0].title == "T"

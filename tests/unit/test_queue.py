@@ -442,3 +442,33 @@ def test_another_worker_soon_takes_over_the_retries(conn) -> None:
     assert second.should_run_maintenance_tasks
     second.run_maintenance_tasks()
     assert second.scheduler.acquired_locks
+
+
+# ------------------------------------------------------------------------- BUG-06
+
+
+def test_a_lock_knows_when_it_is_lost(conn) -> None:
+    lock = DomainLock(conn, "alpha.com", 0.6)
+    assert lock.acquire() and not lock.lost
+    lock.keep_alive()
+    time.sleep(1.0)
+    assert not lock.lost  # renewed in time
+    conn.delete("prospector:lock:alpha.com")  # Redis restarted without its data
+    time.sleep(0.5)
+    assert lock.lost
+    lock.release()
+
+
+def test_a_lock_is_lost_when_redis_stays_away(conn, monkeypatch) -> None:
+    lock = DomainLock(conn, "alpha.com", 0.6)
+    lock.acquire()
+    monkeypatch.setattr(lock._lock, "reacquire", _away)
+    lock.keep_alive()
+    assert not lock.lost
+    time.sleep(0.8)
+    assert lock.lost  # by now another worker may have it
+    lock.release()
+
+
+def _away(*_args) -> None:
+    raise ConnectionError("Redis is away")

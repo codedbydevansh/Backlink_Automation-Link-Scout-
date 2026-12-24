@@ -86,16 +86,29 @@ def review_queue(
     )
     if limit:
         stmt = stmt.limit(limit)
-    repos = Repos(session)
+    rows = session.execute(stmt).all()
+    ids = [website.id for website, _ in rows]
+    pages = _by_site(session, GuestPostPage, ids)
+    articles = _by_site(session, SampleArticle, ids)
     return [
         ReviewItem(
             website,
             policy,
-            repos.guest_post_pages.for_site(website.id),
-            sorted(repos.sample_articles.for_site(website.id), key=lambda a: a.url),
+            sorted(pages.get(website.id, []), key=lambda p: p.id),
+            sorted(articles.get(website.id, []), key=lambda a: a.url),
         )
-        for website, policy in session.execute(stmt).all()
+        for website, policy in rows
     ]
+
+
+def _by_site(session: Session, model: type, ids: list[int]) -> dict[int, list]:
+    """All rows of these sites with a few questions to the database, not one per site."""
+    found: dict[int, list] = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        for row in session.execute(select(model).where(model.website_id.in_(chunk))).scalars():
+            found.setdefault(row.website_id, []).append(row)
+    return found
 
 
 def queue_size(session: Session, *, niche: str | None = None, label: str | None = None) -> int:

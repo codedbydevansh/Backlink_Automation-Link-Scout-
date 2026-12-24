@@ -96,3 +96,17 @@ def test_is_same_site() -> None:
     assert not is_same_site("https://example.org", "example.com")
     assert not is_same_site("https://notexample.com", "example.com")
     assert not is_same_site("garbage", "example.com")
+
+
+@pytest.mark.parametrize(
+    ("host", "domain"),
+    [
+        ("https://straße.de/", "xn--strae-oqa.de"),  # BUG-07: strasse.de is another site
+        ("BÜCHER.de", "xn--bcher-kva.de"),
+        ("例え.jp", "xn--r8jz45g.jp"),
+        ("i❤.ws", "xn--i-7iq.ws"),  # only the old standard knows it
+        ("my_site.example.com", "example.com"),
+    ],
+)
+def test_international_names(host, domain) -> None:
+    assert normalise_domain(host) == domain

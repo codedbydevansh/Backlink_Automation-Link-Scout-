@@ -42,6 +42,7 @@ class Site:
     def __init__(self, **pages: str) -> None:
         self.fail: dict[str, int | str] = {}
         self.asked: list[str] = []
+        self.home = HOME
         self.terms = "<p>" + "You may read and share our articles. " * 20 + "</p>"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -55,7 +56,7 @@ class Site:
                     return httpx.Response(302, headers={"location": "https://other.com/terms/"})
                 return httpx.Response(int(problem), headers=HTML, text="problem")
         pages = {
-            "/": HOME,
+            "/": self.home,
             "/terms/": self.terms,
             "/write-for-us/": "<h1>Write for us</h1><p>We accept guest posts. Send your pitch.</p>",
             "/category/guest-posts/": LISTING,
@@ -173,3 +174,33 @@ async def test_terms_that_only_a_browser_can_show_mean_no(site) -> None:
 async def test_a_dead_link_to_the_terms_is_no_ban(site, problem) -> None:
     site.fail["/terms/"] = problem
     assert (await site.crawl()).status == SiteStatus.CRAWLED
+
+
+# -------------------------------------------------------------------------- BUG-09
+
+
+async def test_what_is_gone_from_a_site_goes_from_the_database(site, engine) -> None:
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        repos = Repos(s)
+        site_id = repos.websites.upsert("site.com", status="new")
+        repos.contacts.upsert(site_id, "email", "old@site.com", "https://site.com/contact/")
+        repos.guest_post_pages.upsert(site_id, "https://site.com/blog/an-article/")
+
+    async def crawl_and_store() -> tuple[int, int]:
+        result = await site.crawl()
+        store_result(factory, site_id, result, extract_result(result))
+        with session_scope(factory) as s:
+            repos = Repos(s)
+            pages = [p.url for p in repos.guest_post_pages.for_site(site_id)]
+            return [c.value for c in repos.contacts.for_site(site_id)], pages
+
+    # the contact page is there but refuses us today: keep what we know
+    site.home = HOME + '<a href="/contact/">Contact</a>'
+    site.fail["/contact/"] = 403
+    contacts, pages = await crawl_and_store()
+    assert contacts == ["old@site.com"] and pages == ["https://site.com/write-for-us/"]
+    # everything could be read, and it is not there any more
+    site.fail = {"/write-for-us/": 404, "/contact/": 404}
+    contacts, pages = await crawl_and_store()
+    assert contacts == [] and pages == []

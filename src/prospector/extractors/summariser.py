@@ -12,6 +12,7 @@ from typing import Protocol
 
 import httpx
 import structlog
+from pydantic import BaseModel, ConfigDict, Field
 
 from prospector.extractors.text import text_sentences, truncate
 
@@ -79,6 +80,17 @@ _PROMPT = (
 )
 
 
+class Answer(BaseModel):
+    """All that a model may answer. It never decides anything, it only shortens."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = Field(max_length=2000)
+
+
+_ADDRESS = re.compile(r"https?://[^\s\"'<>)]+|www\.[^\s\"'<>)]+|[\w.+-]+@[\w-]+\.[\w.]+", re.I)
+
+
 class OllamaSummariser:
     """Uses a local Ollama server (``/api/generate``)."""
 
@@ -110,12 +122,22 @@ class OllamaSummariser:
         try:
             resp = self._client.post(
                 f"{self.base_url}/api/generate",
-                json={"model": self.model, "prompt": prompt, "stream": False},
+                json={
+                    "model": self.model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "format": Answer.model_json_schema(),
+                },
             )
             resp.raise_for_status()
-            summary = (resp.json().get("response") or "").strip()
-        except (httpx.HTTPError, ValueError) as exc:
+            summary = Answer.model_validate_json(resp.json().get("response") or "").summary
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
             log.warning("summary.ollama_failed", error=str(exc)[:200])
+            return None
+        summary = " ".join(summary.split())
+        invented = [a for a in _ADDRESS.findall(summary) if a.lower() not in text.lower()]
+        if invented:  # the page talked the model into something
+            log.warning("summary.ollama_refused", reason="an address that is not on the page")
             return None
         return truncate(summary, MAX_SUMMARY_CHARS) if summary else None
 
