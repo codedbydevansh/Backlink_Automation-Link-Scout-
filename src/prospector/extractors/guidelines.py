@@ -100,9 +100,20 @@ _FREE = re.compile(
     r"(don't|do not|never) (accept|take) (any )?(money|payment)s?(?! for))",
     re.I,
 )
-# ...and these only when the sentence is about posting ("subscribe for free tips" is not)
+# ...and these only when the sentence is about posting ("subscribe for free tips" is not).
+# "for free" ends the thought: in "for free directory submissions" something else is free.
 _WEAK_FREE = re.compile(
-    r"\b((is|are|it's|its|completely|totally|100%|absolutely) free(?! (from|of))|for free)\b",
+    r"\b((is|are|it's|its|completely|totally|100%|absolutely) free(?! (from|of))\b|"
+    r"for free\b(?=\s*($|[^\w\s]|(on|in|at|to|and|or|but|with|without|if|as|when|by|via|"
+    r"through|here|now|today)\b)))",
+    re.I,
+)
+# Somebody may do something: "we are free to edit your post", "feel free to submit". No price.
+_PERMISSION = re.compile(
+    r"\b(feel(ing)? free|"
+    r"((you|we|they|i|authors?|writers?|contributors?|bloggers?|editors?|team|staff)"
+    r"\s+(are|is|am|will be)|(you|we|they|i)['’](re|m))"
+    r"(\s+(also|always|still|completely|totally|absolutely))?\s+free)\s+to\b",
     re.I,
 )
 _SPONSORED = re.compile(r"\bsponsor(ed|ship)\b|\badvertori", re.I)
@@ -146,7 +157,8 @@ class PricingInfo:
 
 
 def _classify_price_sentence(sentence: str) -> Pricing | None:
-    if _FREE.search(sentence) or (_WEAK_FREE.search(sentence) and _GUEST_TOPIC.search(sentence)):
+    price = _PERMISSION.sub(" ", sentence)
+    if _FREE.search(price) or (_WEAK_FREE.search(price) and _GUEST_TOPIC.search(price)):
         return Pricing.FREE
     if _REFUSES_PAID.search(sentence) or _WE_PAY_WRITERS.search(sentence):
         return None

@@ -192,3 +192,48 @@ def test_sentence_fragments_and_category_links_are_not_topics() -> None:
     <ul><li><a href="/blog/crm/">Articles in CRM</a></li><li><a href="/blog/erp/">ERP</a></li></ul>
     <h3>Topics we accept</h3><ul><li><a href="/seo/">SEO</a></li><li>Web design</li></ul></main>"""
     assert accepted_topics(page, clean_text(page)) == ["SEO", "Web design"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # somebody is allowed to do something: not a price
+        "Once your article is published, we are free to make changes as required.",
+        "After you submit your post, we're free to edit it.",
+        "Our editors are always free to shorten an article.",
+        "You are free to write about any topic related to gardening.",
+        "You’re also free to publish the article on your own blog later.",
+        "Authors are free to submit more than one article.",
+        "If this is you, feel free to submit an article.",
+        # something else is free, not the guest post
+        "Why do you ask for a badge for free directory submissions?",
+    ],
+)
+def test_free_that_is_not_about_the_price(text) -> None:
+    info = pricing_info(text)
+    assert info.pricing == Pricing.NOT_STATED
+    assert info.source_text is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is free to submit an article.",
+        "Free to submit, free to publish.",
+        "Guest posts are free to publish on our blog.",
+        "You can publish your article for free.",
+        "You can post for free on our blog.",
+        "We publish guest posts for free, but we are selective.",
+        "Feel free to submit an article: guest posts are free of charge.",
+        "We are free to edit your post, and publishing is free.",
+        "We publish at no charge, but are highly selective about the articles.",
+    ],
+)
+def test_a_free_guest_post_is_still_found(text) -> None:
+    assert pricing_info(text).pricing == Pricing.FREE
+
+
+def test_permission_does_not_hide_the_price() -> None:
+    info = pricing_info("You are free to write about any topic. Each guest post costs $50.")
+    assert info.pricing == Pricing.PAID
+    assert info.source_text == "Each guest post costs $50."
