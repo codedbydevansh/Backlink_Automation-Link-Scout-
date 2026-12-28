@@ -14,6 +14,7 @@ import { Checkbox, Menu, MenuItem } from "../ui/overlays";
 import { Header } from "../ui/shell";
 import { Empty, Failure, Skeleton } from "../ui/states";
 import { Notice, RunStatus } from "../ui/status";
+import { NumbersOfRun } from "./Numbers";
 import { Elapsed, progressText } from "./Overview";
 import { RunControls } from "./RunControls";
 
@@ -237,6 +238,7 @@ export function RunPage() {
               </dl>
               {!!run?.total && <p className="mt-3"><Link to={`/sites?run_id=${encodeURIComponent(runId)}`} className="text-accent-text hover:underline">See the {count(run.total, "site")} of this run</Link></p>}
             </div>
+            <NumbersOfRun run={data.run} />
             {data.run.can_stop && <Log key={runId} run={data.run} />}
             <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-10 gap-y-8 empty:hidden lg:grid-cols-2">
             {data.failures.length > 0 && (

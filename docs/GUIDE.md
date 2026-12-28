@@ -313,6 +313,12 @@ Sheet set by `google_sheet_id`; `discover` merges them. Or upload a CSV file on 
 all listed in Sites; Marketplace shows the ones where a guest post page was found. Only the
 `domain` and `niche` columns are read.
 
+Traffic, backlinks, link rank and spam score cost money (DataForSEO). The dashboard buys them
+only when somebody says so: with "Get numbers" on the page of a finished run or in Marketplace,
+or with "Then get traffic, backlinks and spam score" while importing a file. Both show the price
+first, stop when DataForSEO charges more than that, and pay only for sites that take guest posts. The same on the command
+line: `prospector site-numbers --dry-run`.
+
 ### Switch search provider
 
 Set `search.provider` in `config.yaml`. Two names are accepted:

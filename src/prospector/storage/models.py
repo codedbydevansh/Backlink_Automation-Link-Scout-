@@ -181,6 +181,29 @@ class SiteNumbers(Base):
     age_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
+class NumbersRequest(Base):
+    """Somebody approved to buy numbers for these sites, up to ``limit_usd``. Used once."""
+
+    __tablename__ = "numbers_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('waiting', 'queued', 'running', 'done', 'failed')", name="state"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # waiting: until this run is completed; None: asked for the whole marketplace
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("crawl_runs.run_id", **_FK), index=True)
+    site_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False)
+    limit_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    message: Mapped[str | None] = mapped_column(Text)
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    requested_by: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
 class GuestPostPage(Base):
     __tablename__ = "guest_post_pages"
     __table_args__ = (

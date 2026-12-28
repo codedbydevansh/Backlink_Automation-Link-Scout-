@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.locks import is_locked
+from prospector.queue.numbers_job import run_ended
 from prospector.storage.db import session_scope
 from prospector.storage.models import (
     UNFINISHED_STATES,
@@ -95,7 +96,9 @@ def settle(factory: sessionmaker[Session], conn: Redis, run_id: str) -> RunStatu
         if after is not None:
             runs.set_status(run, after)
             log.info("run.state", run_id=run_id, state=after.value)
-        return after
+    if after in (RunStatus.COMPLETED, RunStatus.STOPPED):
+        run_ended(factory, conn, run_id)
+    return after
 
 
 def _close_items(s: Session, run_id: str) -> None:

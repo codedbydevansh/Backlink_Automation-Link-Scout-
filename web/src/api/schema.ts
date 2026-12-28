@@ -419,6 +419,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/numbers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Numbers */
+        get: operations["getNumbers"];
+        put?: never;
+        /**
+         * Buy Numbers
+         * @description Costs money: only for the sites that are missing numbers now, and never more than
+         *     the price that was shown.
+         */
+        post: operations["buyNumbers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -466,6 +488,7 @@ export interface paths {
         /**
          * Import Seeds
          * @description ``crawl``: visit the new sites at once, and only those. Costs no searches.
+         *     ``numbers_max_usd``: afterwards buy numbers for those that take guest posts.
          */
         post: operations["importSeeds"];
         delete?: never;
@@ -935,6 +958,13 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** NumbersIn */
+        NumbersIn: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Max Cost Usd */
+            max_cost_usd: number;
+        };
         /**
          * NumbersOut
          * @description From outside sources; None: that source has no data about the site.
@@ -958,6 +988,28 @@ export interface components {
             registered_on: string | null;
             /** Age Checked At */
             age_checked_at: string | null;
+        };
+        /**
+         * NumbersStatus
+         * @description Traffic, backlinks and spam score, for a run or the whole marketplace.
+         */
+        NumbersStatus: {
+            /** Available */
+            available: boolean;
+            /** Sites */
+            sites: number;
+            /** Cost Usd */
+            cost_usd: number;
+            /** Working */
+            working: boolean;
+            /** Waiting Usd */
+            waiting_usd: number | null;
+            /** Message */
+            message: string | null;
+            /** Spent Usd */
+            spent_usd: number;
+            /** Failed */
+            failed: boolean;
         };
         /** Overview */
         Overview: {
@@ -1168,6 +1220,8 @@ export interface components {
              * @default 0
              */
             crawling: number;
+            /** Numbers Usd */
+            numbers_usd?: number | null;
         };
         /**
          * Selection
@@ -3273,6 +3327,160 @@ export interface operations {
             };
         };
     };
+    getNumbers: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NumbersStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    buyNumbers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NumbersIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NumbersStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getSettings: {
         parameters: {
             query?: never;
@@ -3507,6 +3715,7 @@ export interface operations {
         parameters: {
             query?: {
                 crawl?: boolean;
+                numbers_max_usd?: number | null;
             };
             header?: never;
             path?: never;

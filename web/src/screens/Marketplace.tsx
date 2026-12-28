@@ -13,6 +13,7 @@ import { Checkbox, Dialog, Menu, MenuItem, MenuLine, Tip } from "../ui/overlays"
 import { Header } from "../ui/shell";
 import { Empty, Failure, Skeleton } from "../ui/states";
 import { LabelBadge } from "../ui/status";
+import { NumbersButton } from "./Numbers";
 import { SitePanel } from "./SitePanel";
 
 const PAGE = 25;
@@ -325,6 +326,7 @@ export function Marketplace() {
           <Menu align="end" trigger={<Button aria-label={`${SORTS[sorting]}. Change the order`}>{SORTS[sorting]} <ChevronDown size={12} aria-hidden /></Button>}>
             {Object.entries(SORTS).map(([value, name]) => <MenuItem key={value} onSelect={() => update({ sort: value })}>{name}</MenuItem>)}
           </Menu>
+          <NumbersButton />
           <Button icon={<Download size={13} />} busy={exportCsv.isPending} disabled={!data?.total} onClick={() => exportCsv.mutate(everything)}>Export {num(data?.total ?? 0)}</Button>
         </Header>
 

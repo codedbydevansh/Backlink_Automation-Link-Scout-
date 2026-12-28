@@ -21,6 +21,7 @@ JOB_FUNCTIONS = frozenset(
         "prospector.queue.jobs.process_domain",
         "prospector.queue.discovery_job.run_discovery",
         "prospector.queue.discovery_job.feed_run",
+        "prospector.queue.numbers_job.fetch_numbers",
     }
 )
 CALLBACKS = frozenset({"prospector.queue.jobs.on_job_failure"})

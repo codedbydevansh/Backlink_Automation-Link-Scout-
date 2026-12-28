@@ -404,6 +404,25 @@ class SeedPreview(BaseModel):
     sample: list[dict[str, str]]
     run_id: str | None = None  # the run that crawls the new sites
     crawling: int = 0
+    numbers_usd: float | None = None  # most that numbers for the new sites cost; None: no source
+
+
+class NumbersStatus(BaseModel):
+    """Traffic, backlinks and spam score, for a run or the whole marketplace."""
+
+    available: bool
+    sites: int  # take guest posts and have no numbers, or old ones
+    cost_usd: float
+    working: bool
+    waiting_usd: float | None  # approved, starts when the run is completed
+    message: str | None  # how the last request ended
+    spent_usd: float
+    failed: bool
+
+
+class NumbersIn(_In):
+    run_id: str | None = Field(None, max_length=64)
+    max_cost_usd: float = Field(ge=0, le=25)  # the price that was shown
 
 
 class ViewIn(_In):

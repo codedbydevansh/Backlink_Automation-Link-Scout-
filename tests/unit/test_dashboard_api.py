@@ -165,6 +165,7 @@ def test_there_is_no_route_for_email_forms_or_ignoring_robots() -> None:
         "POST /api/runs/{run_id}/resume",
         "POST /api/runs/{run_id}/stop",
         "POST /api/runs/{run_id}/retry",
+        "POST /api/numbers",
         "PUT /api/settings",
         "POST /api/settings/seeds/preview",
         "POST /api/settings/seeds",

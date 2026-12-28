@@ -2820,6 +2820,189 @@
     }
    }
   },
+  "/api/numbers": {
+   "get": {
+    "summary": "Get Numbers",
+    "operationId": "getNumbers",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Run Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NumbersStatus"
+        }
+       }
+      }
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Bad Request"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "description": "Unprocessable Content",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Buy Numbers",
+    "description": "Costs money: only for the sites that are missing numbers now, and never more than\nthe price that was shown.",
+    "operationId": "buyNumbers",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NumbersIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NumbersStatus"
+        }
+       }
+      }
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Bad Request"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "description": "Unprocessable Content",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/settings": {
    "get": {
     "summary": "Get Settings",
@@ -3075,7 +3258,7 @@
   "/api/settings/seeds": {
    "post": {
     "summary": "Import Seeds",
-    "description": "``crawl``: visit the new sites at once, and only those. Costs no searches.",
+    "description": "``crawl``: visit the new sites at once, and only those. Costs no searches.\n``numbers_max_usd``: afterwards buy numbers for those that take guest posts.",
     "operationId": "importSeeds",
     "parameters": [
      {
@@ -3086,6 +3269,24 @@
        "type": "boolean",
        "default": false,
        "title": "Crawl"
+      }
+     },
+     {
+      "name": "numbers_max_usd",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "number",
+         "maximum": 25,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Numbers Max Usd"
       }
      }
     ],
@@ -4694,6 +4895,34 @@
     ],
     "title": "NicheLabels"
    },
+   "NumbersIn": {
+    "properties": {
+     "run_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Run Id"
+     },
+     "max_cost_usd": {
+      "type": "number",
+      "maximum": 25.0,
+      "minimum": 0.0,
+      "title": "Max Cost Usd"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "max_cost_usd"
+    ],
+    "title": "NumbersIn"
+   },
    "NumbersOut": {
     "properties": {
      "traffic": {
@@ -4813,6 +5042,69 @@
     ],
     "title": "NumbersOut",
     "description": "From outside sources; None: that source has no data about the site."
+   },
+   "NumbersStatus": {
+    "properties": {
+     "available": {
+      "type": "boolean",
+      "title": "Available"
+     },
+     "sites": {
+      "type": "integer",
+      "title": "Sites"
+     },
+     "cost_usd": {
+      "type": "number",
+      "title": "Cost Usd"
+     },
+     "working": {
+      "type": "boolean",
+      "title": "Working"
+     },
+     "waiting_usd": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Waiting Usd"
+     },
+     "message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Message"
+     },
+     "spent_usd": {
+      "type": "number",
+      "title": "Spent Usd"
+     },
+     "failed": {
+      "type": "boolean",
+      "title": "Failed"
+     }
+    },
+    "type": "object",
+    "required": [
+     "available",
+     "sites",
+     "cost_usd",
+     "working",
+     "waiting_usd",
+     "message",
+     "spent_usd",
+     "failed"
+    ],
+    "title": "NumbersStatus",
+    "description": "Traffic, backlinks and spam score, for a run or the whole marketplace."
    },
    "Overview": {
     "properties": {
@@ -5498,6 +5790,17 @@
       "type": "integer",
       "title": "Crawling",
       "default": 0
+     },
+     "numbers_usd": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Numbers Usd"
      }
     },
     "type": "object",

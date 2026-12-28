@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { http, ok, type SeedPreview, type SettingsOut } from "../api/client";
 import { useLogout, useOverview, useRefresh, useSession, useSettings } from "../lib/data";
-import { count, num } from "../lib/format";
+import { count, money, num } from "../lib/format";
 import { setTheme, theme, THEMES, type Theme } from "../lib/theme";
 import { Button, Field, Input } from "../ui/basics";
 import { Checkbox, Switch } from "../ui/overlays";
@@ -95,12 +95,13 @@ function Seeds() {
   const [preview, setPreview] = useState<SeedPreview | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [wanted, setWanted] = useState(true);
+  const [numbers, setNumbers] = useState(false); // costs money: never on by itself
   const navigate = useNavigate();
   const { data: overview } = useOverview();
   const demo = overview?.demo ?? false;
   const crawl = wanted && !demo;
   const sent = (text: string) => ({ body: text, bodySerializer: (b: unknown) => b as string, headers: { "content-type": "text/csv" } });
-  const reset = () => { setFile(null); setPreview(null); setProblem(null); if (input.current) input.current.value = ""; };
+  const reset = () => { setFile(null); setPreview(null); setProblem(null); setNumbers(false); if (input.current) input.current.value = ""; };
   const choose = async (chosen: File | undefined) => {
     if (!chosen) return;
     reset();
@@ -115,7 +116,7 @@ function Seeds() {
     }
   };
   const save = useMutation({
-    mutationFn: () => ok(http.POST("/api/settings/seeds", { ...sent(file?.text ?? ""), params: { query: { crawl } } })),
+    mutationFn: () => ok(http.POST("/api/settings/seeds", { ...sent(file?.text ?? ""), params: { query: { crawl, numbers_max_usd: crawl && numbers ? (preview?.numbers_usd ?? undefined) : undefined } } })),
     onSuccess: (r) => {
       const waiting = r.run_id ? r.new - r.crawling : 0;
       toast.done(`${count(r.new, "site")} imported${r.run_id ? `, ${num(r.crawling)} being crawled` : ""}${waiting ? `. ${num(waiting)} wait: the active run has a site limit` : ""}`);
@@ -147,6 +148,12 @@ function Seeds() {
             <div className="mt-3">
               <Checkbox label="Crawl the new sites straight away" showLabel checked={wanted} onChange={setWanted} />
               <p className="text-meta text-text-3">{wanted ? "Only the new sites of this file. Uses no searches." : "They wait until you start a run."}</p>
+              {wanted && preview.numbers_usd != null && (
+                <div className="mt-2">
+                  <Checkbox label="Then get traffic, backlinks and spam score" showLabel checked={numbers} onChange={setNumbers} />
+                  <p className="text-meta text-text-3">{numbers ? `Costs at most ${money(preview.numbers_usd)} at DataForSEO. Only sites that take guest posts are paid for.` : "Or later, with the button on the run's page or in Marketplace."}</p>
+                </div>
+              )}
             </div>
           )}
           <div className="mt-3 flex gap-2">

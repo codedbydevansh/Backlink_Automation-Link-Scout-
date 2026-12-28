@@ -17,10 +17,11 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from redis import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from prospector import site_numbers
 from prospector.config import AppConfig, AppContext, ConfigError
 from prospector.dashboard import data
 from prospector.dashboard import schemas as api
@@ -43,10 +44,11 @@ from prospector.outputs.sites import (
 )
 from prospector.queue import control
 from prospector.queue.checkpoint import RunRepo
+from prospector.queue.numbers_job import WORKING, ask, close_lost, enqueue_numbers, run_ended
 from prospector.queue.planning import estimate_run
 from prospector.storage import app_settings, audit
 from prospector.storage.db import session_scope
-from prospector.storage.models import SavedView, Website
+from prospector.storage.models import CrawlRun, NumbersRequest, RunItem, SavedView, Website
 from prospector.storage.repositories import Repos
 from prospector.storage.review import queue_size
 
@@ -447,6 +449,68 @@ def create_app(
         new_id, _ = control.retry_failures(factory, conn, config(), run_id=run_id, actor=actor())
         return live_run(new_id)
 
+    # ----------------------------------------------------------------------- numbers
+
+    def numbers_available() -> bool:
+        login = settings.dataforseo_login and settings.dataforseo_password
+        return not demo and bool(login) and config().search.provider == "dataforseo"
+
+    def numbers_price_ok(sites: int, approved: float) -> None:
+        if (price := site_numbers.price(sites)) > approved + 1e-9:
+            raise HTTPException(409, f"This now costs ${price:.3f}. Please look at it again.")
+
+    def numbers_missing(s: Session, run_id: str | None) -> set[int]:
+        if run_id is None:
+            return site_numbers.missing(s, None)
+        if s.get(CrawlRun, run_id) is None:
+            raise control.RunNotFoundError(run_id)
+        of_run = select(RunItem.website_id).where(RunItem.run_id == run_id)
+        return site_numbers.missing(s, set(s.execute(of_run).scalars()))
+
+    @app.get("/api/numbers", operation_id="getNumbers")
+    def get_numbers(s: Db, run_id: str | None = None) -> api.NumbersStatus:
+        close_lost(s, conn)
+        n = len(numbers_missing(s, run_id))
+        same = NumbersRequest.run_id == run_id if run_id else NumbersRequest.run_id.is_(None)
+        newest = select(NumbersRequest).order_by(NumbersRequest.id.desc())
+        ended = NumbersRequest.state.in_(["done", "failed"])
+        last = s.execute(newest.where(same, ended).limit(1)).scalar_one_or_none()
+        waiting = select(func.sum(NumbersRequest.limit_usd)).where(
+            NumbersRequest.run_id == run_id, NumbersRequest.state == "waiting"
+        )
+        return api.NumbersStatus(
+            available=numbers_available(), sites=n, cost_usd=site_numbers.price(n),
+            working=numbers_working(s), waiting_usd=s.scalar(waiting) if run_id else None,
+            message=last.message if last else None, spent_usd=last.cost_usd if last else 0,
+            failed=last is not None and last.state == "failed",
+        )  # fmt: skip
+
+    def numbers_working(s: Session) -> bool:
+        stmt = select(NumbersRequest.id).where(NumbersRequest.state.in_(WORKING)).limit(1)
+        return s.scalar(stmt) is not None
+
+    @app.post("/api/numbers", operation_id="buyNumbers", status_code=201)
+    def buy_numbers(body: api.NumbersIn) -> api.NumbersStatus:
+        """Costs money: only for the sites that are missing numbers now, and never more than
+        the price that was shown."""
+        no_demo()
+        if not numbers_available():
+            raise HTTPException(409, "These numbers come from DataForSEO, which is not set up.")
+        conn.ping()
+        with session_scope(factory) as s:
+            close_lost(s, conn)
+            if numbers_working(s):
+                raise HTTPException(409, "Numbers are being fetched already.")
+            sites = numbers_missing(s, body.run_id)
+            if not sites:
+                raise HTTPException(409, "No site needs numbers.")
+            numbers_price_ok(len(sites), body.max_cost_usd)
+            who = app_settings.display_name(s)
+            request_id = ask(s, sites, body.max_cost_usd, actor=who, run_id=body.run_id)
+        enqueue_numbers(conn, request_id)
+        with session_scope(factory) as s:
+            return get_numbers(s, body.run_id)
+
     # ---------------------------------------------------------------------- settings
 
     def config_out(cfg: AppConfig) -> api.ConfigOut:
@@ -559,17 +623,29 @@ def create_app(
     async def preview_seeds(request: Request) -> api.SeedPreview:
         rows = await seed_rows(request)
         with session_scope(factory) as s:
-            return check_seeds(s, rows)[0]
+            preview = check_seeds(s, rows)[0]
+        if numbers_available():
+            preview.numbers_usd = site_numbers.price(preview.new)
+        return preview
 
     @app.post("/api/settings/seeds", operation_id="importSeeds", openapi_extra=csv_body)
-    async def import_seeds(request: Request, crawl: bool = False) -> api.SeedPreview:
-        """``crawl``: visit the new sites at once, and only those. Costs no searches."""
+    async def import_seeds(
+        request: Request,
+        crawl: bool = False,
+        numbers_max_usd: Annotated[float | None, Query(ge=0, le=25)] = None,
+    ) -> api.SeedPreview:
+        """``crawl``: visit the new sites at once, and only those. Costs no searches.
+        ``numbers_max_usd``: afterwards buy numbers for those that take guest posts."""
+        if numbers_max_usd is not None and not (crawl and numbers_available()):
+            raise HTTPException(422, "Numbers need DataForSEO, and a crawl first.")
         rows = await seed_rows(request)
         if crawl:
             no_demo()
             conn.ping()  # without the queue nothing is saved, so the file can be sent again
         with session_scope(factory) as s:
             preview, fresh = check_seeds(s, rows)
+            if numbers_max_usd is not None:
+                numbers_price_ok(len(fresh), numbers_max_usd)
             for domain, niche in fresh.items():
                 Repos(s).websites.upsert(domain, niche=niche, status="new")
             who = app_settings.display_name(s)
@@ -581,6 +657,13 @@ def create_app(
             preview.run_id, preview.crawling = control.crawl_sites(
                 factory, conn, config(), added, actor=actor(), source="import"
             )
+            if numbers_max_usd is not None:
+                with session_scope(factory) as s:
+                    ask(
+                        s, added, numbers_max_usd, actor=app_settings.display_name(s),
+                        run_id=preview.run_id, after_run=True,
+                    )  # fmt: skip
+                run_ended(factory, conn, preview.run_id)  # if it was over before that was saved
         live.nudge()
         return preview
 

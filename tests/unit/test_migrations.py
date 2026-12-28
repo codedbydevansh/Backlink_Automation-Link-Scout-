@@ -17,6 +17,7 @@ from prospector.storage.models import Base
 
 EXPECTED_TABLES = {
     "websites",
+    "numbers_requests",
     "site_numbers",
     "guest_post_pages",
     "link_policies",

@@ -16,6 +16,7 @@ export type Attention = S["Attention"];
 export type Facets = S["Facets"];
 export type SettingsOut = S["SettingsOut"];
 export type SeedPreview = S["SeedPreview"];
+export type Numbers = S["NumbersStatus"];
 export type Estimate = S["Estimate"];
 export type FilterIn = S["FilterIn"];
 export type Selection = S["Selection"];

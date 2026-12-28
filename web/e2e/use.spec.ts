@@ -3,6 +3,15 @@ import { expect, type Page, test } from "@playwright/test";
 const total = (page: Page) => page.getByRole("grid", { name: "Sites" }).getAttribute("aria-rowcount");
 const loaded = (page: Page) => expect(page.getByRole("grid").getByRole("row").nth(2)).toBeVisible();
 
+/** The demo never crawls and never buys. Lets the page believe that it is the real thing. */
+async function notDemo(page: Page) {
+  await page.route("**/api/events", (route) => route.abort()); // it would say "demo" again
+  await page.route("**/api/overview", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), demo: false } });
+  });
+}
+
 test("Sites can be used without a mouse", async ({ page }) => {
   await page.goto("/sites");
   await loaded(page);
@@ -198,11 +207,7 @@ test("the theme can be chosen, stays after a reload, and can follow the system a
 });
 
 test("an imported file is crawled straight away, unless told not to", async ({ page }) => {
-  // the demo never crawls: only here does the page believe that it is the real thing
-  await page.route("**/api/overview", async (route) => {
-    const answer = await route.fetch();
-    await route.fulfill({ response: answer, json: { ...(await answer.json()), demo: false } });
-  });
+  await notDemo(page);
   const sent: string[] = [];
   const sample = [{ input: "fresh.com", site: "fresh.com", niche: "", result: "new" }];
   const counts = { total: 1, new: 1, known: 0, blocked: 0, invalid: 0, duplicates: 0, sample };
@@ -221,5 +226,68 @@ test("an imported file is crawled straight away, unless told not to", async ({ p
   await box.click();
   await page.getByRole("button", { name: "Import 1 new site", exact: true }).click();
   await expect.poll(() => sent).toEqual(["?crawl=true", "?crawl=false"]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("numbers are bought only after a look at the price", async ({ page }) => {
+  // made-up answers: the demo has no search provider, and no test may spend money
+  const state = { available: true, sites: 3, cost_usd: 0.1212, working: false, waiting_usd: null, message: null as string | null, spent_usd: 0, failed: false };
+  const sent: unknown[] = [];
+  await page.route(/\/api\/numbers/, async (route) => {
+    if (route.request().method() === "POST") {
+      sent.push(route.request().postDataJSON());
+      Object.assign(state, { working: true });
+      setTimeout(() => Object.assign(state, { working: false, sites: 0, message: "Numbers for 3 sites.", spent_usd: 0.1212 }), 1000);
+    }
+    await route.fulfill({ status: 200, json: state });
+  });
+  await page.goto("/marketplace");
+  const get = page.getByRole("button", { name: "Get numbers for 3 sites" });
+  await get.click();
+  const dialog = page.getByRole("dialog", { name: "Get numbers for 3 sites?" });
+  await expect(dialog).toContainText("$0.121");
+  await dialog.getByRole("button", { name: "Later" }).click();
+  expect(sent).toEqual([]);
+  await get.click();
+  await dialog.getByRole("button", { name: "Pay $0.121 and get them" }).click();
+  await expect(page.getByRole("button", { name: "Getting numbers…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /^Get(ting)? numbers/ })).toHaveCount(0); // done: nothing left to buy
+  expect(sent).toEqual([{ run_id: null, max_cost_usd: 0.1212 }]);
+
+  Object.assign(state, { sites: 3, message: null, spent_usd: 0 });
+  const { runs } = await (await page.request.get("/api/runs")).json();
+  await page.goto(`/runs/${runs[0].run_id}`);
+  const section = page.getByRole("region", { name: "Traffic, backlinks and spam score" });
+  await expect(section).toContainText("3 sites of this run take guest posts and have no numbers yet.");
+  await section.getByRole("button", { name: "Get numbers for 3 sites" }).click();
+  await dialog.getByRole("button", { name: /^Pay/ }).click();
+  await expect(section).toContainText("Numbers for 3 sites. $0.121 spent.");
+  expect(sent[1]).toEqual({ run_id: runs[0].run_id, max_cost_usd: 0.1212 });
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("an import can ask for numbers after the crawl, never by itself", async ({ page }) => {
+  await notDemo(page);
+  const sent: (string | null)[] = [];
+  const sample = [{ input: "fresh.com", site: "fresh.com", niche: "", result: "new" }];
+  const counts = { total: 1, new: 1, known: 0, blocked: 0, invalid: 0, duplicates: 0, sample, run_id: null, crawling: 0, numbers_usd: 0.1 };
+  await page.route(/\/api\/settings\/seeds/, async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.endsWith("preview")) sent.push(url.searchParams.get("numbers_max_usd"));
+    await route.fulfill({ json: counts });
+  });
+  const file = { name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from("domain\nfresh.com\n") };
+  await page.goto("/settings");
+  const box = page.getByRole("checkbox", { name: "Then get traffic, backlinks and spam score" });
+  const go = page.getByRole("button", { name: "Import 1 new site and crawl" });
+  await page.getByLabel("CSV file with sites").setInputFiles(file);
+  await expect(box).not.toBeChecked();
+  await go.click();
+  await expect.poll(() => sent).toEqual([null]);
+  await page.getByLabel("CSV file with sites").setInputFiles(file);
+  await box.click();
+  await expect(page.getByText(/Costs at most \$0\.100/)).toBeVisible();
+  await go.click();
+  await expect.poll(() => sent).toEqual([null, "0.1"]);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });

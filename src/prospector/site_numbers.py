@@ -7,7 +7,7 @@ Every answer is saved before the next question is asked, so nothing that was pai
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -50,6 +50,12 @@ def sites_without(session: Session, column, older_than_days: int) -> dict[str, i
         .order_by(Website.domain)
     )
     return dict(session.execute(stmt).tuples().all())
+
+
+def missing(session: Session, only: Collection[int] | None, older_than_days: int = 90) -> set[int]:
+    """The sites (of ``only``) whose paid numbers are missing or old."""
+    found = set(sites_without(session, SiteNumbers.checked_at, older_than_days).values())
+    return found if only is None else found & set(only)
 
 
 def _save(session: Session, website_id: int, **values: object) -> None:
@@ -99,17 +105,24 @@ def update_numbers(
     *,
     max_cost: float,
     older_than_days: int = 90,
+    only: Collection[int] | None = None,
+    report: Report | None = None,
     actor: str = "cli",
     say: Callable[[str], None] = lambda _: None,
     transport: httpx.AsyncBaseTransport | None = None,
     sleep=asyncio.sleep,
 ) -> Report:
-    """``provider`` None: only the free part."""
-    report = Report()
+    """``provider`` None: only the free part. ``only``: no other sites than these. ``report``
+    is filled in on the way, for a caller who wants to know it even after an error."""
+    report = report or Report()
     with session_scope(factory) as s:
         paid = sites_without(s, SiteNumbers.checked_at, older_than_days)
         # a registration date does not change: asked once more only if there was no answer
         ages = sites_without(s, SiteNumbers.age_checked_at, 3650)
+    if only is not None:
+        wanted = set(only)
+        paid = {d: i for d, i in paid.items() if i in wanted}
+        ages = {d: i for d, i in ages.items() if i in wanted}
 
     async def go() -> None:
         if provider is not None and paid:
