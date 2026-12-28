@@ -305,3 +305,42 @@ test("the numbers of a site stand in Sites too", async ({ page }) => {
   await expect(part).toContainText(`Link rank${site.link_rank}`);
   await expect(part).toContainText(`Spam score${site.spam_score}%`);
 });
+
+test("the menu is a strip of icons that opens over the page", async ({ page, browser }) => {
+  await page.goto("/marketplace");
+  const menu = page.locator("aside").filter({ has: page.getByRole("navigation", { name: "Main" }) });
+  const main = page.locator("#main");
+  const width = async (of: typeof menu) => Math.round((await of.boundingBox())?.width ?? 0);
+  const label = menu.getByText("Marketplace", { exact: true });
+  await page.mouse.move(900, 500);
+  await expect.poll(() => width(menu)).toBe(56);
+  await expect(label).toHaveCSS("opacity", "0");
+  const room = await width(main);
+  await menu.hover();
+  await expect.poll(() => width(menu)).toBe(232);
+  await expect(label).toHaveCSS("opacity", "1");
+  expect(await width(main)).toBe(room); // the page behind does not move
+  await menu.getByRole("link", { name: "Runs" }).click();
+  await expect(page).toHaveURL(/\/runs$/);
+  await page.mouse.move(900, 500);
+  await expect.poll(() => width(menu)).toBe(56); // also after a click in it
+
+  await page.reload();
+  await expect(page.locator("h1")).toBeVisible();
+  await page.keyboard.press("Tab"); // "Skip to content"
+  await page.keyboard.press("Tab");
+  await expect.poll(() => width(menu)).toBe(232);
+
+  // a finger cannot hover: a tablet keeps the whole menu, a phone its button
+  const touch = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 1024, height: 768 } });
+  const tablet = await touch.newPage();
+  await tablet.goto(new URL("/runs", page.url()).href);
+  await expect(tablet.getByRole("link", { name: "Marketplace" })).toBeVisible();
+  expect(Math.round((await tablet.locator("aside").first().boundingBox())?.width ?? 0)).toBe(232);
+  await tablet.setViewportSize({ width: 390, height: 800 });
+  await expect(tablet.getByRole("link", { name: "Marketplace" })).toBeHidden();
+  await tablet.getByRole("button", { name: "Open menu" }).click();
+  await tablet.getByRole("link", { name: "Marketplace" }).click();
+  await expect(tablet).toHaveURL(/\/marketplace$/);
+  await touch.close();
+});

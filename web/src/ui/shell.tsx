@@ -24,10 +24,11 @@ function Health() {
   const online = data?.workers.filter((w) => w.online).length ?? 0;
   const offline = (data?.workers.length ?? 0) - online;
   const left = data ? Math.min(data.search.left ?? Infinity, data.search.budget_left) : null;
-  const row = "flex h-7 items-center justify-between px-2 text-meta";
+  const row = "flex h-7 items-center justify-between gap-2 px-3 text-meta whitespace-nowrap";
   return (
-    <div className="border-t border-line pt-2">
-      <div className={row}>
+    <div className="relative border-t border-line pt-2">
+      {data && !data.demo && <span aria-hidden className={cx("rail-only absolute top-[19px] left-[17px] size-1.5 rounded-full", online ? "bg-good" : "bg-text-3")} />}
+      <div className={cx(row, "rail-text")}>
         <span className="text-text-3">Workers</span>
         <span className="flex items-center gap-1.5 text-text-2">
           {data && !data.demo && <span aria-hidden className={cx("size-1.5 rounded-full", online ? "bg-good" : "bg-text-3")} />}
@@ -35,7 +36,7 @@ function Health() {
         </span>
       </div>
       <Tip text={data?.demo ? "Demo data never searches." : data?.search.configured === false ? "The search login is missing." : `Monthly budget: ${num(data?.search.budget_left ?? 0)} left. Account: ${data?.search.left == null ? "not known" : `${num(data.search.left)} left`}.`}>
-        <button type="button" className={cx(row, "w-full rounded-control")}>
+        <button type="button" className={cx(row, "rail-text w-full rounded-control")}>
           <span className="text-text-3">Searches left</span>
           <span className="text-text-2">{data?.demo ? "Not used" : data?.search.configured === false ? "Login missing" : left == null ? "–" : num(left)}</span>
         </button>
@@ -51,27 +52,29 @@ function Sidebar() {
   const { pathname } = useLocation();
   useEffect(() => navOpen.set(false), [pathname]);
   return (
-    <>
+    <div className="rail-space">
       {open && <button type="button" aria-label="Close menu" className="fade-in fixed inset-0 z-30 bg-scrim md:hidden" onClick={() => navOpen.set(false)} />}
       <aside
         className={cx(
-          "w-58 shrink-0 flex-col bg-bg px-2 pt-3 pb-2",
+          "rail w-58 shrink-0 flex-col bg-bg px-2 pt-3 pb-2",
           "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:border-r max-md:border-line",
-          open ? "flex" : "hidden md:flex",
+          "md:h-full", open ? "flex" : "hidden md:flex",
         )}
       >
-        <div className="mb-3 flex h-7 items-center gap-2 px-2">
-          <Logo />
-          {session?.demo && <span className="ml-auto rounded-[4px] border border-line-strong px-1 text-meta whitespace-nowrap text-text-2">Demo data</span>}
+        <div className="relative -ml-[3px] mb-3 flex h-7 shrink-0 items-center gap-2">
+          <Logo textClass="rail-text" />
+          {session?.demo && <span className="rail-text ml-auto rounded-[4px] border border-line-strong px-1 text-meta whitespace-nowrap text-text-2">Demo data</span>}
         </div>
+        {/* demo data must be seen as such with the menu closed too */}
+        {session?.demo && <span aria-hidden className="rail-only -mt-2 mb-2 text-center text-meta text-text-2">Demo</span>}
         <button
           type="button"
           onClick={() => overlay.set("commands")}
-          className="press mb-3 flex h-7 items-center gap-2 rounded-control border border-line px-2 text-text-3 hover:bg-hover hover:text-text-2"
+          className="press mb-3 flex h-7 shrink-0 items-center gap-2 rounded-control border border-line px-[12.5px] text-text-3 hover:bg-hover hover:text-text-2"
         >
-          <Search size={13} aria-hidden />
-          <span className="flex-1 text-left">Search or command</span>
-          <Kbd>Ctrl K</Kbd>
+          <Search size={13} aria-hidden className="shrink-0" />
+          <span className="rail-text flex-1 text-left">Search or command</span>
+          <span className="rail-text"><Kbd>Ctrl K</Kbd></span>
         </button>
         <nav aria-label="Main" className="flex flex-1 flex-col gap-0.5">
           {PLACES.map(({ to, name, icon: Icon }) => (
@@ -80,20 +83,20 @@ function Sidebar() {
               to={to}
               end={to === "/"}
               className={({ isActive }) =>
-                cx("press flex h-7 items-center gap-2 rounded-control px-2 font-medium", isActive ? "bg-selected text-text" : "text-text-3 hover:bg-hover hover:text-text-2")
+                cx("press flex h-7 items-center gap-2 rounded-control px-[12.5px] font-medium", isActive ? "bg-selected text-text" : "text-text-3 hover:bg-hover hover:text-text-2")
               }
             >
-              <Icon size={15} aria-hidden />
-              <span className="flex-1">{name}</span>
+              <Icon size={15} aria-hidden className="shrink-0" />
+              <span className="rail-text flex-1">{name}</span>
               {to === "/review" && !!data?.review && (
-                <span className="text-meta text-text-3" aria-label={`${count(data.review, "site")} to review`}>{num(data.review)}</span>
+                <span className="rail-text text-meta text-text-3" aria-label={`${count(data.review, "site")} to review`}>{num(data.review)}</span>
               )}
             </NavLink>
           ))}
         </nav>
         <Health />
       </aside>
-    </>
+    </div>
   );
 }
 

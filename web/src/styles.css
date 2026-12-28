@@ -149,6 +149,51 @@
   }
 }
 
+/* The menu: a strip of icons that opens over the page while the mouse or the keyboard is in it.
+   Not on touch screens, which cannot hover, nor on phones, where a button opens it.
+   In no layer, so that it wins over the utility classes. */
+.rail-only {
+  display: none;
+}
+@media (width >= 48rem) and (hover: hover) {
+  .rail-space {
+    position: relative;
+    flex-shrink: 0;
+    width: 56px;
+  }
+  .rail {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 30;
+    width: 56px;
+    overflow: hidden;
+    border-right: 1px solid transparent;
+    transition: width 160ms ease-out 60ms;
+  }
+  .rail-text,
+  .rail-only {
+    white-space: nowrap;
+    transition: opacity 120ms ease-out 60ms;
+  }
+  .rail-text {
+    opacity: 0;
+  }
+  .rail-only {
+    display: block;
+  }
+  .rail:is(:hover, :has(:focus-visible)) {
+    width: 232px;
+    border-color: var(--line);
+    box-shadow: var(--pop-shadow);
+    .rail-text {
+      opacity: 1;
+    }
+    .rail-only {
+      opacity: 0;
+    }
+  }
+}
+
 @utility press {
   transition:
     background-color 120ms ease-out,

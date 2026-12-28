@@ -43,11 +43,11 @@ export function Orbit({ className }: { className?: string }) {
 }
 
 /** Mark and name side by side, in the original proportions. `onDark`: on a surface that is dark in both themes. */
-export function Logo({ onDark, large, className }: { onDark?: boolean; large?: boolean; className?: string }) {
+export function Logo({ onDark, large, className, textClass }: { onDark?: boolean; large?: boolean; className?: string; textClass?: string }) {
   return (
     <span role="img" aria-label={NAME} className={cx("inline-flex shrink-0 items-center", large ? "gap-3" : "gap-2", className)}>
-      <LogoMark className={large ? "h-[34px] w-16" : "h-[24.5px] w-[46px]"} />
-      <span aria-hidden className="flex flex-col font-brand">
+      <LogoMark className={large ? "h-[34px] w-16" : "h-[24.5px] w-[46px] shrink-0"} />
+      <span aria-hidden className={cx("flex flex-col font-brand", textClass)}>
         <span className={cx("font-extrabold tracking-[0.015em] uppercase", large ? "text-[20px] leading-5" : "text-[15px] leading-[15px]", onDark ? "text-white" : "text-text")}>{COMPANY}</span>
         <span className={cx("font-semibold tracking-[0.025em] uppercase", large ? "text-[13px] leading-[15px]" : "text-[10px] leading-[11px]", onDark ? "text-brand-sub-dark" : "text-brand-sub")}>{TOOL}</span>
       </span>
