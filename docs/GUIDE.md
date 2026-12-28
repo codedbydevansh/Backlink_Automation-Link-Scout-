@@ -316,7 +316,8 @@ all listed in Sites; Marketplace shows the ones where a guest post page was foun
 Traffic, backlinks, link rank and spam score cost money (DataForSEO). The dashboard buys them
 only when somebody says so: with "Get numbers" on the page of a finished run or in Marketplace,
 or with "Then get traffic, backlinks and spam score" while importing a file. Both show the price
-first, stop when DataForSEO charges more than that, and pay only for sites that take guest posts. The same on the command
+first, stop when DataForSEO charges more than that, and pay only for sites that take guest posts. If a purchase
+breaks off, the next one asks and pays only for what is still missing. The same on the command
 line: `prospector site-numbers --dry-run`.
 
 ### Switch search provider

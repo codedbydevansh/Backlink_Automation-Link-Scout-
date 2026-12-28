@@ -165,6 +165,55 @@ def test_what_was_paid_is_kept_when_a_later_request_fails(factory, paid, registr
     assert cost == pytest.approx(numbers_price("traffic", 2), abs=1e-4)
 
 
+def test_a_second_try_does_not_pay_for_saved_numbers(factory, paid, registry) -> None:
+    """2026-12-28: the account's daily limit stopped a purchase after three of five answers,
+    and the next try bought those three again."""
+    works = paid["backlinks"].side_effect
+    over = {"status_code": 40203, "status_message": "The money limit per day has been exceeded."}
+    paid["backlinks"].mock(return_value=httpx.Response(200, json={**over, "tasks": None}))
+    # b.org is not in this answer: that was paid for too
+    paid["traffic"].mock(return_value=httpx.Response(200, json=body("traffic", ["a.com"])))
+    with pytest.raises(QuotaExceededError):
+        run(factory)
+    calls = {what: route.call_count for what, route in paid.items()}
+    with session_scope(factory) as s:
+        s.add(site := Website(domain="new.org", status="crawled"))
+        s.flush()
+        Repos(s).guest_post_pages.upsert(site.id, "https://new.org/write")
+
+    paid["backlinks"].mock(side_effect=works, return_value=None)
+    paid["traffic"].mock(return_value=httpx.Response(200, json=body("traffic", ["new.org"])))
+    report = run(factory)
+    first = ("traffic", "link rank", "linking sites")
+    for what, route in paid.items():
+        assert route.call_count == calls[what] + 1
+        asked = json.loads(route.calls[-1].request.content)[0]["targets"]
+        assert asked == (["new.org"] if what in first else ["a.com", "b.org", "new.org"]), what
+    assert report.sites == 3 and report.stopped is None
+    assert report.cost_usd == pytest.approx(
+        sum(numbers_price(what, 1 if what in first else 3) for what in NUMBERS)
+    )
+    found = stored(factory)
+    assert (found["a.com"].traffic, found["a.com"].backlinks) == (1235, 5_000_000_000)
+    assert all(found[d].checked_at for d in ("a.com", "b.org", "new.org"))
+    assert run(factory).cost_usd == 0
+
+
+def test_saved_numbers_of_a_broken_try_get_old_too(factory, paid, registry) -> None:
+    run(factory, max_cost=numbers_price("traffic", 2) + 0.001)
+    days = lambda n: utcnow() - timedelta(days=n)  # noqa: E731
+    with session_scope(factory) as s:
+        for row in s.execute(select(SiteNumbers)).scalars():
+            row.asked = {"traffic": days(60).isoformat()}
+    run(factory)
+    assert paid["traffic"].call_count == 1  # 60 days: still good
+    dates = [n.checked_at for n in stored(factory).values()]
+    assert all(days(61) < d < days(59) for d in dates)  # as old as its oldest number
+    report = run(factory, older_than_days=30)
+    assert paid["traffic"].call_count == 2 and paid["backlinks"].call_count == 1
+    assert report.cost_usd == pytest.approx(numbers_price("traffic", 2))
+
+
 def test_an_empty_account_is_said_clearly(factory, paid, registry) -> None:
     answer = {"status_code": 40200, "status_message": "Payment Required.", "tasks": None}
     paid["traffic"].mock(return_value=httpx.Response(200, json=answer))

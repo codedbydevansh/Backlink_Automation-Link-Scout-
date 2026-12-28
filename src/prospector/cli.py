@@ -846,14 +846,14 @@ def site_numbers_cmd(
     from prospector.discovery.providers import SearchProviderError, make_provider
     from prospector.discovery.providers.dataforseo import DataForSeoProvider
     from prospector.storage.db import session_scope
-    from prospector.storage.models import SiteNumbers
 
     app_ctx = _app_ctx(ctx)
     try:
         factory = _session_factory(app_ctx)
         with session_scope(factory) as s:
-            n = len(numbers.sites_without(s, SiteNumbers.checked_at, older_than))
-        typer.echo(f"{n} sites need numbers. Price: ${numbers.price(n):.3f} (DataForSEO).")
+            owed = numbers.missing(s, older_than_days=older_than)
+        price = numbers.cost(owed)
+        typer.echo(f"{len(owed)} sites need numbers. Price: ${price:.3f} (DataForSEO).")
         if dry_run:
             return
         provider = make_provider(app_ctx)

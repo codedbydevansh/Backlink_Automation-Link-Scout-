@@ -176,7 +176,9 @@ class SiteNumbers(Base):
     linking_sites: Mapped[int | None] = mapped_column(BigInteger)
     link_rank: Mapped[int | None] = mapped_column(Integer)  # DataForSEO, 0-100; not Ahrefs' DR
     spam_score: Mapped[int | None] = mapped_column(Integer)  # 0-100, low is good
-    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # all six are there
+    # kind of number -> when it was bought; checked_at is the oldest of them
+    asked: Mapped[dict[str, str] | None] = mapped_column(JSON(none_as_null=True))
     registered_on: Mapped[date | None] = mapped_column(Date)
     age_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 

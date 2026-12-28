@@ -455,13 +455,13 @@ def create_app(
         login = settings.dataforseo_login and settings.dataforseo_password
         return not demo and bool(login) and config().search.provider == "dataforseo"
 
-    def numbers_price_ok(sites: int, approved: float) -> None:
-        if (price := site_numbers.price(sites)) > approved + 1e-9:
+    def numbers_price_ok(price: float, approved: float) -> None:
+        if price > approved + 1e-9:
             raise HTTPException(409, f"This now costs ${price:.3f}. Please look at it again.")
 
-    def numbers_missing(s: Session, run_id: str | None) -> set[int]:
+    def numbers_missing(s: Session, run_id: str | None) -> dict[str, site_numbers.Owed]:
         if run_id is None:
-            return site_numbers.missing(s, None)
+            return site_numbers.missing(s)
         if s.get(CrawlRun, run_id) is None:
             raise control.RunNotFoundError(run_id)
         of_run = select(RunItem.website_id).where(RunItem.run_id == run_id)
@@ -470,7 +470,7 @@ def create_app(
     @app.get("/api/numbers", operation_id="getNumbers")
     def get_numbers(s: Db, run_id: str | None = None) -> api.NumbersStatus:
         close_lost(s, conn)
-        n = len(numbers_missing(s, run_id))
+        owed = numbers_missing(s, run_id)
         same = NumbersRequest.run_id == run_id if run_id else NumbersRequest.run_id.is_(None)
         newest = select(NumbersRequest).order_by(NumbersRequest.id.desc())
         ended = NumbersRequest.state.in_(["done", "failed"])
@@ -479,7 +479,7 @@ def create_app(
             NumbersRequest.run_id == run_id, NumbersRequest.state == "waiting"
         )
         return api.NumbersStatus(
-            available=numbers_available(), sites=n, cost_usd=site_numbers.price(n),
+            available=numbers_available(), sites=len(owed), cost_usd=site_numbers.cost(owed),
             working=numbers_working(s), waiting_usd=s.scalar(waiting) if run_id else None,
             message=last.message if last else None, spent_usd=last.cost_usd if last else 0,
             failed=last is not None and last.state == "failed",
@@ -501,10 +501,11 @@ def create_app(
             close_lost(s, conn)
             if numbers_working(s):
                 raise HTTPException(409, "Numbers are being fetched already.")
-            sites = numbers_missing(s, body.run_id)
-            if not sites:
+            owed = numbers_missing(s, body.run_id)
+            if not owed:
                 raise HTTPException(409, "No site needs numbers.")
-            numbers_price_ok(len(sites), body.max_cost_usd)
+            numbers_price_ok(site_numbers.cost(owed), body.max_cost_usd)
+            sites = [site.website_id for site in owed.values()]
             who = app_settings.display_name(s)
             request_id = ask(s, sites, body.max_cost_usd, actor=who, run_id=body.run_id)
         enqueue_numbers(conn, request_id)
@@ -645,7 +646,7 @@ def create_app(
         with session_scope(factory) as s:
             preview, fresh = check_seeds(s, rows)
             if numbers_max_usd is not None:
-                numbers_price_ok(len(fresh), numbers_max_usd)
+                numbers_price_ok(site_numbers.price(len(fresh)), numbers_max_usd)
             for domain, niche in fresh.items():
                 Repos(s).websites.upsert(domain, niche=niche, status="new")
             who = app_settings.display_name(s)

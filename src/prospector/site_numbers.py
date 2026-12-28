@@ -1,15 +1,16 @@
 """Numbers about the marketplace's sites that their own pages do not tell: estimated traffic,
 backlinks, spam score (DataForSEO, paid) and the age of the domain (registries, free).
 
-Every answer is saved before the next question is asked, so nothing that was paid for is lost.
+Every answer is saved before the next question is asked, with its date, so nothing that was
+paid for is lost or bought again when a later question fails.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
 from sqlalchemy import or_, select
@@ -34,10 +35,31 @@ class Report:
     stopped: str | None = None
 
 
+@dataclass(frozen=True)
+class Owed:
+    """A site and the kinds of ``NUMBERS`` that it lacks, or has only old ones of."""
+
+    website_id: int
+    kinds: frozenset[str]
+
+
+def _rounds(owed: dict[str, Owed]) -> Iterator[tuple[list[str], dict[str, list[str]]]]:
+    """Up to ``AT_ONCE`` domains, and for each kind of number those of them to ask about."""
+    domains = list(owed)
+    for start in range(0, len(domains), AT_ONCE):
+        part = domains[start : start + AT_ONCE]
+        asks = {what: [d for d in part if what in owed[d].kinds] for what in NUMBERS}
+        yield part, {what: some for what, some in asks.items() if some}
+
+
+def cost(owed: dict[str, Owed]) -> float:
+    """What it costs to buy exactly this, in USD."""
+    return sum(numbers_price(w, len(some)) for _, asks in _rounds(owed) for w, some in asks.items())
+
+
 def price(sites: int) -> float:
-    """What the paid numbers of so many sites cost, in USD."""
-    sizes = [min(AT_ONCE, sites - start) for start in range(0, sites, AT_ONCE)]
-    return sum(numbers_price(what, size) for size in sizes for what in NUMBERS)
+    """What all paid numbers of so many new sites cost, in USD."""
+    return cost({str(i): Owed(i, frozenset(NUMBERS)) for i in range(sites)})
 
 
 def sites_without(session: Session, column, older_than_days: int) -> dict[str, int]:
@@ -52,10 +74,24 @@ def sites_without(session: Session, column, older_than_days: int) -> dict[str, i
     return dict(session.execute(stmt).tuples().all())
 
 
-def missing(session: Session, only: Collection[int] | None, older_than_days: int = 90) -> set[int]:
-    """The sites (of ``only``) whose paid numbers are missing or old."""
-    found = set(sites_without(session, SiteNumbers.checked_at, older_than_days).values())
-    return found if only is None else found & set(only)
+def missing(
+    session: Session, only: Collection[int] | None = None, older_than_days: int = 90
+) -> dict[str, Owed]:
+    """The sites (of ``only``) whose paid numbers are missing or old, and which of them are."""
+    sites = sites_without(session, SiteNumbers.checked_at, older_than_days)
+    if only is not None:
+        wanted = set(only)
+        sites = {d: i for d, i in sites.items() if i in wanted}
+    limit = utcnow() - timedelta(days=older_than_days)
+    # only a purchase that broke off leaves rows with some kinds newer than the row itself
+    stmt = select(SiteNumbers.website_id, SiteNumbers.asked).where(SiteNumbers.asked.is_not(None))
+    asked = {i: dates or {} for i, dates in session.execute(stmt)}
+    out = {}
+    for domain, website_id in sites.items():
+        dates = asked.get(website_id, {})
+        new = {w for w, day in dates.items() if datetime.fromisoformat(day) >= limit}
+        out[domain] = Owed(website_id, frozenset(NUMBERS) - new)
+    return out
 
 
 def _save(session: Session, website_id: int, **values: object) -> None:
@@ -72,30 +108,35 @@ def _save(session: Session, website_id: int, **values: object) -> None:
 async def _paid(
     factory: sessionmaker[Session],
     provider: DataForSeoProvider,
-    sites: dict[str, int],
+    owed: dict[str, Owed],
     max_cost: float,
     report: Report,
 ) -> None:
-    domains = list(sites)
-    for start in range(0, len(domains), AT_ONCE):
-        part = domains[start : start + AT_ONCE]
-        for what in NUMBERS:
-            expected = numbers_price(what, len(part))
+    for part, asks in _rounds(owed):
+        for what, some in asks.items():
+            expected = numbers_price(what, len(some))
             if report.cost_usd + expected > max_cost + 1e-9:
                 report.stopped = f"the limit of ${max_cost:.2f} would be passed"
                 return
-            answer, cost = await provider.site_numbers(what, part)
-            report.cost_usd += cost
+            answer, paid = await provider.site_numbers(what, some)
+            report.cost_usd += paid
             with session_scope(factory) as s:
-                for domain in part:
-                    empty = dict.fromkeys(NUMBERS[what].fields)
-                    _save(s, sites[domain], **(answer.get(domain) or empty))
-            if cost > expected * SURPRISE:
-                report.stopped = f"{what} cost ${cost:.3f} instead of ${expected:.3f}"
+                for domain in some:
+                    website_id = owed[domain].website_id
+                    row = s.get(SiteNumbers, website_id)
+                    # no data about a site is an answer too: it was paid for
+                    asked = {**((row and row.asked) or {}), what: utcnow().isoformat()}
+                    values = answer.get(domain) or dict.fromkeys(NUMBERS[what].fields)
+                    _save(s, website_id, asked=asked, **values)
+            if paid > expected * SURPRISE:
+                report.stopped = f"{what} cost ${paid:.3f} instead of ${expected:.3f}"
                 return
         with session_scope(factory) as s:
             for domain in part:
-                _save(s, sites[domain], checked_at=utcnow())
+                row = s.get(SiteNumbers, owed[domain].website_id)
+                if row is not None:  # as old as its oldest number
+                    dates = [datetime.fromisoformat((row.asked or {})[w]) for w in NUMBERS]
+                    row.checked_at = min(dates)
         report.sites += len(part)
 
 
@@ -116,12 +157,11 @@ def update_numbers(
     is filled in on the way, for a caller who wants to know it even after an error."""
     report = report or Report()
     with session_scope(factory) as s:
-        paid = sites_without(s, SiteNumbers.checked_at, older_than_days)
+        paid = missing(s, only, older_than_days)
         # a registration date does not change: asked once more only if there was no answer
         ages = sites_without(s, SiteNumbers.age_checked_at, 3650)
     if only is not None:
         wanted = set(only)
-        paid = {d: i for d, i in paid.items() if i in wanted}
         ages = {d: i for d, i in ages.items() if i in wanted}
 
     async def go() -> None:

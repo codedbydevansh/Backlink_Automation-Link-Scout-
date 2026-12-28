@@ -10,7 +10,12 @@ import pytest
 from sqlalchemy import select
 
 from prospector.config import AppConfig
-from prospector.discovery.providers.dataforseo import API_BASE, NUMBERS, DataForSeoProvider
+from prospector.discovery.providers.dataforseo import (
+    API_BASE,
+    NUMBERS,
+    DataForSeoProvider,
+    numbers_price,
+)
 from prospector.domain_age import SERVERS
 from prospector.queue import control, discovery_job, numbers_job
 from prospector.queue.connection import get_queues
@@ -198,6 +203,25 @@ def test_an_error_is_shown_with_what_was_spent(client, factory, conn, handler, p
     assert shown["failed"] and "no answer" in shown["message"]
     assert 0 < shown["spent_usd"] < price(1)
     assert shown["sites"] == 1  # can be tried again
+
+
+def test_after_an_error_only_the_rest_is_offered(client, factory, conn, handler, paid) -> None:  # noqa: F811
+    add_page(factory, "good.com")
+    works = paid["backlinks"].side_effect
+    paid["backlinks"].mock(side_effect=httpx.ConnectError("down"))
+    client.post("/api/numbers", json={"max_cost_usd": price(1)})
+    work(conn)
+    paid["backlinks"].mock(side_effect=works)
+    first = client.get("/api/numbers").json()
+    rest = first["cost_usd"]
+    assert first["failed"] and first["sites"] == 1
+    assert rest == pytest.approx(numbers_price("backlinks", 1) + numbers_price("spam score", 1))
+    assert client.post("/api/numbers", json={"max_cost_usd": rest}).status_code == 201
+    work(conn)
+    after = client.get("/api/numbers").json()
+    assert (after["sites"], after["failed"]) == (0, False)
+    assert first["spent_usd"] + after["spent_usd"] == pytest.approx(price(1))  # nothing twice
+    assert paid["traffic"].call_count == 1
 
 
 def test_without_dataforseo_there_is_no_button(make_client, plain_config, factory) -> None:  # noqa: F811
