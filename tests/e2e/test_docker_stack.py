@@ -62,6 +62,7 @@ def stack():
     compose("down", "-v", "-t", "1")
     try:
         compose("up", "-d", "--scale", "worker=3", *RUNNING)
+        wait_for_dashboard(60)
         # seeds only: no search provider is involved
         compose("exec", "-T", "cli", "python", "-c", _LOAD_SEEDS)
         yield
@@ -76,6 +77,19 @@ def api(path: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(DASHBOARD + path, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=20) as answer:
         return json.load(answer)
+
+
+def wait_for_dashboard(seconds: float) -> None:
+    """Docker opens the port before the server behind it answers, and drops what comes then."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            api("/api/session")
+            return
+        except OSError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.5)
 
 
 def wait_for(what: str, check, seconds: float):
