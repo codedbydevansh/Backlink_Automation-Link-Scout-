@@ -75,7 +75,8 @@ function LabelPart({ site }: { site: SiteDetail }) {
 
 const CHANGE: Record<string, string> = {
   "label.set": "set the label", "label.undo": "undid the label", "label.conflict": "A new crawl disagreed",
-  "site.set_niche": "changed the niche", "site.exclude": "excluded the site", "site.include": "included the site",
+  "site.set_niche": "changed the niche", "site.set_category": "changed the category",
+  "site.shortlist": "added the site to the shortlist", "site.unshortlist": "took the site off the shortlist", "site.exclude": "excluded the site", "site.include": "included the site",
 };
 const labelOf = (v: Record<string, unknown> | null) => {
   const label = v?.label ?? v?.final_label ?? v?.manual_label;
@@ -156,6 +157,7 @@ export function SitePanel({ id, onClose, focusOnOpen }: { id: number; onClose: (
                     <span className="wrap-any min-w-0 text-text-2">
                       {c.action === "label.conflict" ? CHANGE[c.action] : `${c.actor} ${CHANGE[c.action] ?? c.action}`}
                       {labelOf(c.new) && `: ${[labelOf(c.old), labelOf(c.new)].filter(Boolean).join(" → ")}`}
+                      {c.action === "site.set_category" && `: ${valueName("category", String(c.new?.category ?? "none"))}`}
                       {c.action === "site.set_niche" && `: ${valueName("niche", String(c.new?.niche ?? "none"))}`}
                     </span>
                     <time dateTime={c.at} title={fullDate(c.at)} className="shrink-0 text-meta text-text-3">{ago(c.at)}</time>

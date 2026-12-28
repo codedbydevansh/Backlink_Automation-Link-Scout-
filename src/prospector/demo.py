@@ -13,6 +13,7 @@ from sqlalchemy import create_engine, insert, text
 from sqlalchemy.engine import make_url
 
 from prospector.config import ConfigError
+from prospector.extractors.categories import categorise
 from prospector.storage import migrate
 from prospector.storage.db import make_engine
 from prospector.storage.models import (
@@ -215,6 +216,7 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
                 "skip_reason": reason, "first_seen": at - timedelta(minutes=20),
                 "last_crawled": None if status == "new" else at,
                 "http_status": 200 if status == "crawled" else None, "excluded": False,
+                "category": None, "category_by_hand": False, "shortlisted": False,
             }
         )  # fmt: skip
         if status == "new":
@@ -247,12 +249,14 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
             for article in rows[SampleArticle][-3:]:
                 article["title"] = site_name
         if has_page:
+            topics = rng.sample(_TOPICS, 4)
+            rows[Website][-1]["category"] = categorise(topics=topics)
             rows[GuestPostPage].append(
                 {
                     "website_id": wid, "url": page, "source_url": page, "updated_at": at,
                     "guidelines_summary": "We welcome original, practical articles from people "
                     "who do the work. Send a short outline first.",
-                    "accepted_topics": rng.sample(_TOPICS, 4),
+                    "accepted_topics": topics,
                     "word_count_rule": rng.choice(["min 800 words", "1000-1500 words", None]),
                     "pricing": rng.choices(["not_stated", "free", "paid", "sponsored"],
                                            [55, 20, 10, 15])[0],

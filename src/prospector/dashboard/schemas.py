@@ -35,6 +35,8 @@ class SiteRow(BaseModel):
     contacts: list[str]
     last_crawled: datetime | None
     excluded: bool
+    category: str | None
+    shortlisted: bool
 
 
 class SitePage(BaseModel):
@@ -43,8 +45,31 @@ class SitePage(BaseModel):
     rows: list[SiteRow]
 
 
+class MarketSite(SiteRow):
+    """A site that takes guest posts, with what somebody needs to choose it."""
+
+    language: str | None
+    country: str | None
+    first_seen: datetime
+    guide_url: str
+    pricing_text: str | None  # the sentence of the page that states the price
+    word_count: str | None
+    topics: list[str]
+    emails: int
+    sample_url: str | None  # the newest guest article that was read
+    sample_title: str | None
+
+
+class MarketPage(BaseModel):
+    total: int
+    offset: int
+    rows: list[MarketSite]
+
+
 class Facets(BaseModel):
     niche: dict[str, int]
+    category: dict[str, int]
+    language: dict[str, int]
     label: dict[str, int]
     status: dict[str, int]
     pricing: dict[str, int]
@@ -149,6 +174,8 @@ class FilterIn(_In):
 
     q: str = Field("", max_length=200)
     niche: list[str] = []
+    category: list[str] = []
+    language: list[str] = []
     label: list[str] = []
     status: list[str] = []
     pricing: list[str] = []
@@ -158,6 +185,7 @@ class FilterIn(_In):
     review: bool = False
     run_id: str | None = None
     excluded: bool = False
+    shortlisted: bool = False
 
 
 class Selection(_In):
@@ -169,9 +197,12 @@ class Selection(_In):
 
 
 class BulkIn(_In):
-    action: Literal["recrawl", "set_niche", "exclude", "include"]
+    action: Literal[
+        "recrawl", "set_niche", "set_category", "exclude", "include", "shortlist", "unshortlist"
+    ]
     selection: Selection
     niche: str | None = Field(None, max_length=100)
+    category: str | None = Field(None, max_length=40)  # one of GET /api/market/categories
 
 
 class BulkOut(BaseModel):

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from typer.testing import CliRunner
 
 from prospector.cli import app
@@ -60,6 +60,28 @@ def test_downgrade_and_reupgrade(tmp_path: Path) -> None:
     assert set(inspect(engine).get_table_names()) == {"alembic_version"}
     engine.dispose()
     migrate.upgrade(url)  # idempotent path back up
+
+
+def test_the_marketplace_upgrade_keeps_every_site(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    migrate.upgrade(url, "0008")
+    engine = make_engine(url)
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO websites (domain, status, first_seen, excluded) "
+                "VALUES ('old.com', 'crawled', '2026-12-01 10:00:00', true)"
+            )
+        )
+    migrate.upgrade(url)
+    with engine.begin() as c:
+        row = c.execute(
+            text("SELECT domain, excluded, category, category_by_hand, shortlisted FROM websites")
+        ).one()
+    engine.dispose()
+    assert (row[0], bool(row[1]), row[2], bool(row[3]), bool(row[4])) == (
+        "old.com", True, None, False, False,
+    )  # fmt: skip
 
 
 def test_init_db_command(tmp_path: Path, monkeypatch) -> None:

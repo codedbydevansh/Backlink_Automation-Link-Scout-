@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import * as RDialog from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
-import { Bookmark, Compass, Globe, History, Keyboard, LayoutList, LogOut, Pause, Play, Settings, SquareCheck, SunMoon } from "lucide-react";
+import { Bookmark, Compass, Globe, History, Keyboard, LayoutList, LogOut, Pause, Play, Settings, SquareCheck, Store, SunMoon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { http, ok } from "../api/client";
@@ -70,6 +70,7 @@ function Commands({ close }: { close: () => void }) {
         <Command.Group heading="Go to" className={heading}>
           <Item value="Overview" icon={<Compass {...icon} />} onSelect={go("/")}>Overview</Item>
           <Item value="Sites" icon={<LayoutList {...icon} />} onSelect={go("/sites")}>Sites</Item>
+          <Item value="Marketplace" icon={<Store {...icon} />} onSelect={go("/marketplace")}>Marketplace</Item>
           <Item value="Review" icon={<SquareCheck {...icon} />} onSelect={go("/review")}>Review</Item>
           <Item value="Runs" icon={<History {...icon} />} onSelect={go("/runs")}>Runs</Item>
           <Item value="Settings" icon={<Settings {...icon} />} onSelect={go("/settings")}>Settings</Item>

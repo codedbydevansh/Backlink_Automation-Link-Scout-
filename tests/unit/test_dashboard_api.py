@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,15 @@ from prospector.outputs.stats import collect_stats
 from prospector.queue import discovery_job, planning
 from prospector.queue.jobs import WorkerContext, set_worker_context
 from prospector.storage.db import make_session_factory, session_scope
-from prospector.storage.models import AuditLog, CrawlRun, DeadLetter, LinkPolicy, RunItem, Website
+from prospector.storage.models import (
+    AuditLog,
+    CrawlRun,
+    DeadLetter,
+    LinkPolicy,
+    RunItem,
+    SampleArticle,
+    Website,
+)
 from prospector.storage.repositories import Repos
 
 from .test_run_control import Handler, Provider, work
@@ -756,3 +765,95 @@ def test_the_cookie_is_for_https_only_where_https_is_used(make_client, scheme) -
     cookie = client.post("/api/login", json={"password": PASSWORD}, headers=headers)
     assert cookie.status_code == 200
     assert ("secure" in cookie.headers["set-cookie"].lower()) == (scheme == "https")
+
+
+# --------------------------------------------------------------------- marketplace
+
+
+@pytest.fixture
+def market(client, factory):
+    with session_scope(factory) as s:
+        repos = Repos(s)
+        by_name = {w.domain: w.id for w in s.execute(select(Website)).scalars()}
+        for name, category, pricing in (
+            ("good.com", "Marketing & SEO", "paid"),
+            ("mixed.com", None, "not_stated"),
+            ("skipped.com", "Travel", "free"),  # was a guest post site once
+        ):
+            repos.websites.set_info(by_name[name], category=category, language="en")
+            repos.guest_post_pages.upsert(
+                by_name[name], f"https://{name}/write", pricing=pricing,
+                pricing_source_text="A post costs $50." if pricing == "paid" else None,
+                accepted_topics=["SEO"], word_count_rule="min 800 words",
+            )  # fmt: skip
+        for n, sign in ((1, "byline"), (2, None)):
+            s.add(
+                SampleArticle(
+                    website_id=by_name["good.com"], url=f"https://good.com/{n}", guest_sign=sign,
+                    title=f"Article {n}", published_at=datetime(2026, n, 1, tzinfo=UTC),
+                    outbound_links=0, dofollow_links=0, nofollow_links=0, dofollow_domains=0,
+                    nofollow_domains=0,
+                )
+            )  # fmt: skip
+    return by_name
+
+
+def cards(client, **params) -> list[str]:
+    answer = client.get("/api/market", params=params)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["total"] >= len(answer.json()["rows"])
+    return [r["domain"] for r in answer.json()["rows"]]
+
+
+def test_the_marketplace_has_crawled_sites_with_a_guest_page(client, market) -> None:
+    assert cards(client) == ["good.com", "mixed.com"]  # not blank.com, and not skipped.com
+    card = client.get("/api/market").json()["rows"][0]
+    assert (card["category"], card["pricing"], card["pricing_text"]) == (
+        "Marketing & SEO", "paid", "A post costs $50.",
+    )  # fmt: skip
+    assert (card["emails"], card["word_count"], card["topics"]) == (1, "min 800 words", ["SEO"])
+    assert card["guide_url"] == "https://good.com/write"
+    assert card["sample_url"] == "https://good.com/1"  # the newer one has no guest author
+    facets = client.get("/api/market/facets").json()
+    assert facets["category"] == {"Marketing & SEO": 1, "none": 1}
+    assert facets["pricing"] == {"paid": 1, "not_stated": 1}
+
+
+def test_marketplace_filters_sorting_and_pages(client, market) -> None:
+    assert cards(client, category="Marketing & SEO") == ["good.com"]
+    assert cards(client, category=["none", "Marketing & SEO"]) == ["good.com", "mixed.com"]
+    assert cards(client, category="Travel") == []  # that site is not on offer
+    assert cards(client, language="en", pricing="paid", has="email") == ["good.com"]
+    assert cards(client, q="mix") == ["mixed.com"]
+    assert cards(client, sort="domain", order="desc") == ["mixed.com", "good.com"]
+    assert cards(client, limit=1, offset=1) == ["mixed.com"]
+    assert client.get("/api/market", params={"sort": "price; drop"}).status_code == 422
+    assert client.get("/api/market", params={"limit": 101}).status_code == 422
+
+
+def test_shortlist_block_and_category_by_hand(client, factory, market) -> None:
+    def bulk(action, name, **more):
+        body = {"action": action, "selection": {"ids": [market[name]]}, **more}
+        return client.post("/api/sites/bulk", json=body)
+
+    assert bulk("shortlist", "mixed.com").json()["changed"] == 1
+    assert cards(client, shortlisted="true") == ["mixed.com"]
+    flt = {"shortlisted": True, "has": ["guidelines"], "stage": "stored"}
+    assert exported(client.post("/api/sites/export", json={"filter": flt})) == {"mixed.com"}
+    assert bulk("unshortlist", "mixed.com").status_code == 200
+    assert cards(client, shortlisted="true") == []
+
+    assert bulk("exclude", "good.com").status_code == 200
+    assert cards(client) == ["mixed.com"] and cards(client, excluded="true") == ["good.com"]
+    assert bulk("include", "good.com").status_code == 200
+
+    assert bulk("set_category", "mixed.com", category="No such thing").status_code == 422
+    assert bulk("set_category", "mixed.com", category="Travel").status_code == 200
+    assert cards(client, category="Travel") == ["mixed.com"]
+    assert "Travel" in client.get("/api/market/categories").json()
+    with session_scope(factory) as s:
+        Repos(s).websites.set_found_category(market["mixed.com"], "Law")  # the next crawl
+    assert cards(client, category="Travel") == ["mixed.com"]
+    with session_scope(factory) as s:
+        actions = [a.action for a in s.execute(select(AuditLog)).scalars()]
+    assert {"site.shortlist", "site.unshortlist", "site.set_category"} <= set(actions)

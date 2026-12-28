@@ -25,6 +25,12 @@ export const useOverview = () =>
 export const useFacets = () =>
   useQuery({ queryKey: ["facets"], queryFn: () => ok(http.GET("/api/sites/facets")), staleTime: 10_000 });
 
+export const useMarketFacets = () =>
+  useQuery({ queryKey: ["facets", "market"], queryFn: () => ok(http.GET("/api/market/facets")), staleTime: 10_000 });
+
+export const useCategories = () =>
+  useQuery({ queryKey: ["categories"], queryFn: () => ok(http.GET("/api/market/categories")), staleTime: Infinity });
+
 export const useSite = (id: number) =>
   useQuery({
     queryKey: ["site", id],
@@ -64,7 +70,9 @@ export function useRunAction(onDone?: (run: Run) => void) {
 }
 
 const BULK: Record<BulkIn["action"], string> = {
-  recrawl: "Re-crawling", set_niche: "Niche changed for", exclude: "Excluded", include: "Included again:",
+  recrawl: "Re-crawling", set_niche: "Niche changed for", set_category: "Category changed for",
+  exclude: "Excluded", include: "Included again:",
+  shortlist: "Added to the shortlist:", unshortlist: "Taken off the shortlist:",
 };
 
 export function useBulk() {

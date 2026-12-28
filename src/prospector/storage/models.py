@@ -143,6 +143,10 @@ class Website(Base):
     found_url: Mapped[str | None] = mapped_column(Text)
     # taken out by hand: never crawled again and hidden from lists unless asked for
     excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # what the site is about (extractors/categories.py); None = its texts do not tell
+    category: Mapped[str | None] = mapped_column(String(40), index=True)
+    category_by_hand: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    shortlisted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     guest_post_pages: Mapped[list[GuestPostPage]] = relationship(
         back_populates="website", cascade="all, delete-orphan", passive_deletes=True

@@ -7,6 +7,7 @@ message, submits a form or ignores robots.txt; ``test_dashboard_api`` keeps it t
 import os
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -28,9 +29,18 @@ from prospector.dashboard.security import COOKIE, SESSION_SECONDS, Guard, LoginL
 from prospector.discovery.blocklist import Blocklist
 from prospector.discovery.seeds import parse_seed_csv
 from prospector.domain_utils import try_normalise_domain
+from prospector.extractors.categories import CATEGORIES
 from prospector.outputs.csv_export import to_csv_text
 from prospector.outputs.leads import lead_rows
-from prospector.outputs.sites import SORTS, STAGES, SiteFilter, count_sites, facets, site_ids
+from prospector.outputs.sites import (
+    MARKET,
+    SORTS,
+    STAGES,
+    SiteFilter,
+    count_sites,
+    facets,
+    site_ids,
+)
 from prospector.queue import control
 from prospector.queue.checkpoint import RunRepo
 from prospector.queue.planning import estimate_run
@@ -198,6 +208,8 @@ def create_app(
     def query_filter(
         q: str = "",
         niche: Annotated[list[str], Query()] = [],  # noqa: B006 - FastAPI copies it
+        category: Annotated[list[str], Query()] = [],  # noqa: B006
+        language: Annotated[list[str], Query()] = [],  # noqa: B006
         label: Annotated[list[str], Query()] = [],  # noqa: B006
         status: Annotated[list[str], Query()] = [],  # noqa: B006
         pricing: Annotated[list[str], Query()] = [],  # noqa: B006
@@ -207,12 +219,13 @@ def create_app(
         review: bool = False,
         run_id: str | None = None,
         excluded: bool = False,
+        shortlisted: bool = False,
     ) -> SiteFilter:
         return to_filter(
             api.FilterIn(
                 q=q[:200], niche=niche, label=label, status=status, pricing=pricing, has=has,
                 min_confidence=min_confidence, stage=stage, review=review, run_id=run_id,
-                excluded=excluded,
+                excluded=excluded, category=category, language=language, shortlisted=shortlisted,
             )
         )  # fmt: skip
 
@@ -242,6 +255,30 @@ def create_app(
     def site_facets(s: Db) -> api.Facets:
         return api.Facets(**facets(s))
 
+    @app.get("/api/market", operation_id="listMarket")
+    def list_market(
+        s: Db,
+        flt: Annotated[SiteFilter, Depends(query_filter)],
+        sort: str = "confidence",
+        order: Literal["asc", "desc"] = "desc",
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> api.MarketPage:
+        """The sites that take guest posts, with the details for a card."""
+        if sort not in SORTS:
+            raise HTTPException(422, f"Cannot sort by {sort!r}")
+        page = {"sort": sort, "descending": order == "desc", "limit": limit, "offset": offset}
+        flt = replace(flt, stage=MARKET.stage, has=[*{*flt.has, *MARKET.has}])
+        return data.market_page(s, flt, count_sites(s, flt), **page)
+
+    @app.get("/api/market/facets", operation_id="marketFacets")
+    def market_facets(s: Db) -> api.Facets:
+        return api.Facets(**facets(s, MARKET))
+
+    @app.get("/api/market/categories", operation_id="marketCategories")
+    def market_categories() -> list[str]:
+        return list(CATEGORIES)
+
     @app.post("/api/sites/export", operation_id="exportSites", response_class=Response)
     def export_sites(s: Db, selection: api.Selection) -> Response:
         ids = selected(s, selection)
@@ -258,6 +295,8 @@ def create_app(
     @app.post("/api/sites/bulk", operation_id="changeSites")
     def change_sites(body: api.BulkIn) -> api.BulkOut:
         who = actor()
+        if body.category is not None and body.category not in CATEGORIES:
+            raise HTTPException(422, f"Unknown category {body.category!r}")
         with session_scope(factory) as s:
             ids = selected(s, body.selection)
             if not ids:
@@ -266,6 +305,10 @@ def create_app(
                 changes: dict[str, object] = {"excluded": body.action == "exclude"}
                 if body.action == "set_niche":
                     changes = {"niche": (body.niche or "").strip() or None}
+                elif body.action == "set_category":
+                    changes = {"category": body.category, "category_by_hand": True}
+                elif body.action in ("shortlist", "unshortlist"):
+                    changes = {"shortlisted": body.action == "shortlist"}
                 stmt = update(Website).where(Website.id.in_(ids)).values(**changes)
                 n = s.execute(stmt.execution_options(synchronize_session=False)).rowcount
                 single = str(ids[0]) if len(ids) == 1 else "-"

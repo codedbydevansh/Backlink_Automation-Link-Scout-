@@ -451,7 +451,7 @@ export function Sites() {
         footer={<>
           <Button onClick={() => setAsking(null)}>Cancel</Button>
           <Button kind="primary" busy={bulk.isPending} disabled={asking === "view" && !answer.trim()} onClick={() => (asking === "view" ? void saveView() : asking && act(asking, answer))}>
-            {{ view: "Save view", set_niche: "Change niche", recrawl: "Re-crawl", exclude: "Exclude", include: "Include again" }[asking ?? "view"]}
+            {asking === "set_niche" ? "Change niche" : asking === "recrawl" ? "Re-crawl" : asking === "include" ? "Include again" : asking === "exclude" ? "Exclude" : "Save view"}
           </Button>
         </>}
       >

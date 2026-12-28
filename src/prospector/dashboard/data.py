@@ -245,6 +245,54 @@ def site_page(session: Session, flt: SiteFilter, total: int, **page) -> api.Site
     return api.SitePage(total=total, offset=page["offset"], rows=rows)
 
 
+def market_page(session: Session, flt: SiteFilter, total: int, **page) -> api.MarketPage:
+    rows = list_sites(session, flt, **page)
+    ids = [r["id"] for r in rows]
+    of_site = Website.id.in_(ids)
+    sites = {w.id: w for w in session.execute(select(Website).where(of_site)).scalars()}
+    pages: dict[int, GuestPostPage] = {}
+    stmt = select(GuestPostPage).where(GuestPostPage.website_id.in_(ids))
+    for g in session.execute(stmt.order_by(GuestPostPage.updated_at, GuestPostPage.id)).scalars():
+        pages[g.website_id] = g  # the newest wins
+    emails = dict(
+        session.execute(
+            select(Contact.website_id, func.count())
+            .where(Contact.website_id.in_(ids), Contact.type == "email")
+            .group_by(Contact.website_id)
+        ).all()
+    )
+    samples: dict[int, tuple[str, str | None]] = {}
+    stmt = (
+        select(SampleArticle.website_id, SampleArticle.url, SampleArticle.title)
+        .where(SampleArticle.website_id.in_(ids), SampleArticle.guest_sign.is_not(None))
+        .order_by(SampleArticle.published_at.is_not(None), SampleArticle.published_at)
+    )
+    for site_id, url, title in session.execute(stmt):
+        samples[site_id] = (url, title)
+    out = []
+    for r in rows:
+        w, g = sites.get(r["id"]), pages.get(r["id"])
+        if w is None or g is None:  # a worker changed the site between two of these queries
+            continue
+        url, title = samples.get(w.id, (None, None))
+        out.append(
+            api.MarketSite(
+                **r,
+                language=w.language,
+                country=w.country,
+                first_seen=w.first_seen,
+                guide_url=g.url,
+                pricing_text=g.pricing_source_text,
+                word_count=g.word_count_rule,
+                topics=g.accepted_topics or [],
+                emails=emails.get(w.id, 0),
+                sample_url=url,
+                sample_title=title,
+            )
+        )
+    return api.MarketPage(total=total, offset=page["offset"], rows=out)
+
+
 def _article(a: SampleArticle) -> api.Article:
     # a page-level nofollow (meta tag or header) switches every link off; the counts know
     page_off = a.dofollow_links == 0

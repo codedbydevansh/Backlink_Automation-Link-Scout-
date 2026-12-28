@@ -4,7 +4,7 @@ import { LABEL_NAMES, siteStatusName } from "../ui/status";
 /** The Sites filter lives in the address, with the same names as in the API. */
 
 export const NONE = "none";
-const LISTS = ["niche", "label", "status", "pricing", "has"] as const;
+const LISTS = ["category", "language", "niche", "label", "status", "pricing", "has"] as const;
 export type ListKey = (typeof LISTS)[number];
 
 export const PRICING: Record<string, string> = {
@@ -16,17 +16,28 @@ export const STAGES: Record<string, string> = {
   stored: "Stored", skipped: "Skipped", failed: "Failed",
 };
 export const FILTER_NAMES: Record<string, string> = {
+  category: "Category", language: "Language", shortlisted: "Shortlist",
   niche: "Niche", label: "Label", status: "Status", pricing: "Pricing", has: "Has",
   min_confidence: "Confidence", stage: "Stage", review: "Review", run_id: "Run", excluded: "Excluded",
 };
 
+const languages = new Intl.DisplayNames(["en"], { type: "language", fallback: "code" });
+function languageName(code: string): string {
+  try {
+    return languages.of(code) ?? code;
+  } catch {
+    return code; // whatever the site wrote there
+  }
+}
+
 export function valueName(key: string, value: string): string {
-  if (value === NONE) return { niche: "No niche", label: "Not yet", pricing: "No guidelines page" }[key] ?? "None";
+  if (value === NONE) return { niche: "No niche", category: "Not known", language: "Not known", label: "Not yet", pricing: "No guidelines page" }[key] ?? "None";
   if (key === "label") return LABEL_NAMES[value as Label] ?? value;
   if (key === "status") return siteStatusName(value);
   if (key === "pricing") return PRICING[value] ?? value;
   if (key === "has") return HAS[value] ?? value;
   if (key === "stage") return STAGES[value] ?? value;
+  if (key === "language") return languageName(value);
   return value;
 }
 
@@ -34,6 +45,8 @@ export function readFilter(params: URLSearchParams): FilterIn {
   const confidence = Number(params.get("min_confidence"));
   return {
     q: params.get("q") ?? "",
+    category: params.getAll("category"),
+    language: params.getAll("language"),
     niche: params.getAll("niche"),
     label: params.getAll("label"),
     status: params.getAll("status"),
@@ -44,6 +57,7 @@ export function readFilter(params: URLSearchParams): FilterIn {
     review: params.get("review") === "true",
     run_id: params.get("run_id"),
     excluded: params.get("excluded") === "true",
+    shortlisted: params.get("shortlisted") === "true",
   };
 }
 
@@ -57,6 +71,7 @@ export function filterQuery(f: FilterIn): Record<string, string | string[]> {
   if (f.review) out.review = "true";
   if (f.run_id) out.run_id = f.run_id;
   if (f.excluded) out.excluded = "true";
+  if (f.shortlisted) out.shortlisted = "true";
   return out;
 }
 
@@ -71,6 +86,7 @@ export function chips(f: FilterIn): ChipInfo[] {
         key === "min_confidence" ? `at least ${Math.round(Number(value) * 100)}%`
         : key === "review" ? "needs a decision"
         : key === "excluded" ? "only excluded sites"
+        : key === "shortlisted" ? "only these"
         : (Array.isArray(value) ? value : [value]).map((v) => valueName(key, v)).join(", "),
     }));
 }

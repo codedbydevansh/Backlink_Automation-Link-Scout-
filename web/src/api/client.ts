@@ -5,6 +5,7 @@ type S = components["schemas"];
 export type Label = S["SiteRow"]["label"] & string;
 export type RunState = S["RunOut"]["status"];
 export type SiteRow = S["SiteRow"];
+export type MarketSite = S["MarketSite"];
 export type SiteDetail = S["SiteDetail"];
 export type Policy = S["Policy"];
 export type Run = S["RunOut"];

@@ -1,4 +1,4 @@
-import { Compass, History, LayoutList, Menu as MenuIcon, Search, Settings, SquareCheck, WifiOff } from "lucide-react";
+import { Compass, History, LayoutList, Menu as MenuIcon, Search, Settings, SquareCheck, Store, WifiOff } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { cx } from "../lib/cx";
@@ -13,6 +13,7 @@ import { Tip } from "./overlays";
 const PLACES = [
   { to: "/", name: "Overview", icon: Compass },
   { to: "/sites", name: "Sites", icon: LayoutList },
+  { to: "/marketplace", name: "Marketplace", icon: Store },
   { to: "/review", name: "Review", icon: SquareCheck },
   { to: "/runs", name: "Runs", icon: History },
   { to: "/settings", name: "Settings", icon: Settings },

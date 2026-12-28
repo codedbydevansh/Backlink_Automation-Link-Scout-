@@ -123,6 +123,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/market": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Market
+         * @description The sites that take guest posts, with the details for a card.
+         */
+        get: operations["listMarket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/market/facets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Market Facets */
+        get: operations["marketFacets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/market/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Market Categories */
+        get: operations["marketCategories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/export": {
         parameters: {
             query?: never;
@@ -513,10 +567,12 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "recrawl" | "set_niche" | "exclude" | "include";
+            action: "recrawl" | "set_niche" | "set_category" | "exclude" | "include" | "shortlist" | "unshortlist";
             selection: components["schemas"]["Selection"];
             /** Niche */
             niche?: string | null;
+            /** Category */
+            category?: string | null;
         };
         /** BulkOut */
         BulkOut: {
@@ -629,6 +685,14 @@ export interface components {
             niche: {
                 [key: string]: number;
             };
+            /** Category */
+            category: {
+                [key: string]: number;
+            };
+            /** Language */
+            language: {
+                [key: string]: number;
+            };
             /** Label */
             label: {
                 [key: string]: number;
@@ -657,6 +721,16 @@ export interface components {
              * @default []
              */
             niche: string[];
+            /**
+             * Category
+             * @default []
+             */
+            category: string[];
+            /**
+             * Language
+             * @default []
+             */
+            language: string[];
             /**
              * Label
              * @default []
@@ -693,6 +767,11 @@ export interface components {
              * @default false
              */
             excluded: boolean;
+            /**
+             * Shortlisted
+             * @default false
+             */
+            shortlisted: boolean;
         };
         /** Guidelines */
         Guidelines: {
@@ -760,6 +839,76 @@ export interface components {
         LoginIn: {
             /** Password */
             password: string;
+        };
+        /** MarketPage */
+        MarketPage: {
+            /** Total */
+            total: number;
+            /** Offset */
+            offset: number;
+            /** Rows */
+            rows: components["schemas"]["MarketSite"][];
+        };
+        /**
+         * MarketSite
+         * @description A site that takes guest posts, with what somebody needs to choose it.
+         */
+        MarketSite: {
+            /** Id */
+            id: number;
+            /** Domain */
+            domain: string;
+            /** Site Name */
+            site_name: string | null;
+            /** Niche */
+            niche: string | null;
+            /** Status */
+            status: string;
+            /** Reason */
+            reason: string | null;
+            /** Label */
+            label: ("dofollow" | "nofollow" | "mixed" | "unknown") | null;
+            /** Confidence */
+            confidence: number | null;
+            /** Manual */
+            manual: boolean;
+            /** Needs Review */
+            needs_review: boolean;
+            /** Pricing */
+            pricing: string | null;
+            /** Contacts */
+            contacts: string[];
+            /** Last Crawled */
+            last_crawled: string | null;
+            /** Excluded */
+            excluded: boolean;
+            /** Category */
+            category: string | null;
+            /** Shortlisted */
+            shortlisted: boolean;
+            /** Language */
+            language: string | null;
+            /** Country */
+            country: string | null;
+            /**
+             * First Seen
+             * Format: date-time
+             */
+            first_seen: string;
+            /** Guide Url */
+            guide_url: string;
+            /** Pricing Text */
+            pricing_text: string | null;
+            /** Word Count */
+            word_count: string | null;
+            /** Topics */
+            topics: string[];
+            /** Emails */
+            emails: number;
+            /** Sample Url */
+            sample_url: string | null;
+            /** Sample Title */
+            sample_title: string | null;
         };
         /** NicheLabels */
         NicheLabels: {
@@ -1091,6 +1240,10 @@ export interface components {
             last_crawled: string | null;
             /** Excluded */
             excluded: boolean;
+            /** Category */
+            category: string | null;
+            /** Shortlisted */
+            shortlisted: boolean;
         };
         /** ViewIn */
         ViewIn: {
@@ -1516,6 +1669,8 @@ export interface operations {
                 offset?: number;
                 q?: string;
                 niche?: string[];
+                category?: string[];
+                language?: string[];
                 label?: string[];
                 status?: string[];
                 pricing?: string[];
@@ -1525,6 +1680,7 @@ export interface operations {
                 review?: boolean;
                 run_id?: string | null;
                 excluded?: boolean;
+                shortlisted?: boolean;
             };
             header?: never;
             path?: never;
@@ -1613,6 +1769,247 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Facets"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMarket: {
+        parameters: {
+            query?: {
+                sort?: string;
+                order?: "asc" | "desc";
+                limit?: number;
+                offset?: number;
+                q?: string;
+                niche?: string[];
+                category?: string[];
+                language?: string[];
+                label?: string[];
+                status?: string[];
+                pricing?: string[];
+                has?: ("email" | "form" | "guidelines")[];
+                min_confidence?: number | null;
+                stage?: string | null;
+                review?: boolean;
+                run_id?: string | null;
+                excluded?: boolean;
+                shortlisted?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketPage"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    marketFacets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Facets"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    marketCategories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
                 };
             };
             /** @description Bad Request */

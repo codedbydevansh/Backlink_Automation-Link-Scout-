@@ -9,6 +9,8 @@ const VIEWS: Record<string, (page: Page) => Promise<void>> = {
   "Sites, filter menu": async (page) => { await page.goto("/sites"); await page.getByRole("button", { name: "Filter" }).click(); await page.getByRole("menuitem", { name: "Label" }).press("ArrowRight"); },
   "Sites, filter menu while it loads": async (page) => { await page.route("**/api/sites/facets", () => {}); await page.goto("/sites"); await page.getByRole("button", { name: "Filter" }).click(); await page.getByRole("menuitem", { name: "Label" }).press("ArrowRight"); await page.getByText("Loading…").waitFor(); },
   "Sites, selection": async (page) => { await page.goto("/sites"); await page.getByRole("checkbox", { name: "Select all sites in this list" }).click(); },
+  Marketplace: async (page) => { await page.goto("/marketplace"); await page.getByRole("list", { name: "Marketplace sites" }).waitFor(); },
+  "Marketplace, filtered, with details": async (page) => { await page.goto("/marketplace?label=dofollow&pricing=free"); await page.getByRole("list", { name: "Marketplace sites" }).getByRole("heading").first().getByRole("button").click(); await page.getByRole("region", { name: "Contacts" }).waitFor(); },
   Review: async (page) => { await page.goto("/review"); await page.getByText("What its links show").waitFor(); },
   Runs: async (page) => { await page.goto("/runs"); },
   Run: async (page) => { await page.goto("/runs/demo-run-6"); await page.getByText("Site finished").first().waitFor(); },

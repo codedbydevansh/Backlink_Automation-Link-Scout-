@@ -81,7 +81,9 @@ def version() -> None:
 @app.command("init-db")
 def init_db(ctx: typer.Context) -> None:
     """Create or upgrade the database schema (alembic upgrade head)."""
+    from prospector.storage.db import session_scope
     from prospector.storage.migrate import upgrade
+    from prospector.storage.repositories import Repos
 
     try:
         upgrade(_app_ctx(ctx).settings.database_url)
@@ -90,6 +92,9 @@ def init_db(ctx: typer.Context) -> None:
     except OperationalError as exc:
         _db_error(exc)
     typer.echo("Database schema is up to date.")
+    with session_scope(_session_factory(_app_ctx(ctx))) as s:
+        if done := Repos(s).websites.fill_categories():
+            typer.echo(f"{done} sites got a category.")
 
 
 @app.command()

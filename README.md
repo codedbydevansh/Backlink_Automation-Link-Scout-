@@ -52,6 +52,10 @@ Everything runs from one page on your own computer, at `http://localhost:8700`.
     <td width="50%" valign="top"><img src="docs/screenshots/review-dark.png" alt="Review page"><br><b>Review</b><br>What the site says, next to what its links show. Decide with one key.</td>
   </tr>
   <tr>
+    <td valign="top"><img src="docs/screenshots/marketplace-dark.png" alt="Marketplace page with filters and website cards"><br><b>Marketplace</b><br>The sites that take guest posts, with filters, categories and a shortlist.</td>
+    <td valign="top"><img src="docs/screenshots/marketplace-light.png" alt="Marketplace page in the light theme, filtered"><br><b>Choose and export</b><br>Filter by category, link type, price or language, and export the result.</td>
+  </tr>
+  <tr>
     <td valign="top"><img src="docs/screenshots/run-dark.png" alt="One run with its failures and its log"><br><b>Runs</b><br>Every run with its cost, its failures by cause, and a live log.</td>
     <td valign="top"><img src="docs/screenshots/settings-dark.png" alt="Settings page"><br><b>Settings</b><br>Niches, search phrases, blocklist, limits, budget and schedule.</td>
   </tr>

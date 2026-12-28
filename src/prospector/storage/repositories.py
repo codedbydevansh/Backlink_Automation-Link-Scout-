@@ -16,9 +16,10 @@ from typing import Any
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from prospector.domain_utils import normalise_domain
+from prospector.extractors.categories import categorise
 from prospector.storage.models import (
     Base,
     Contact,
@@ -192,6 +193,34 @@ class WebsiteRepo:
         if fields:
             fields = clean_values(Website, fields)
             self.s.execute(update(Website).where(Website.id == website_id).values(**fields))
+
+    def set_found_category(self, website_id: int, category: str | None) -> None:
+        """What a crawl found; never replaces a choice made by hand."""
+        stmt = update(Website).where(Website.id == website_id, Website.category_by_hand.is_(False))
+        self.s.execute(stmt.values(category=category))
+
+    def fill_categories(self) -> int:
+        """Categories for sites crawled before there were any, from what is stored about them.
+        Reads no website. Returns how many sites got one."""
+        stmt = select(Website).where(
+            Website.status == SiteStatus.CRAWLED.value,
+            Website.category.is_(None),
+            Website.category_by_hand.is_(False),
+        )
+        stmt = stmt.options(
+            selectinload(Website.guest_post_pages), selectinload(Website.sample_articles)
+        )
+        done = 0
+        for w in self.s.execute(stmt).scalars():
+            page = max(w.guest_post_pages, key=lambda g: (g.updated_at, g.id), default=None)
+            w.category = categorise(
+                name=w.site_name,
+                topics=(page.accepted_topics or []) if page else [],
+                titles=[a.title for a in w.sample_articles],
+                summary=page.guidelines_summary if page else None,
+            )
+            done += w.category is not None
+        return done
 
     def list_by_status(
         self, *statuses: SiteStatus | str, limit: int | None = None

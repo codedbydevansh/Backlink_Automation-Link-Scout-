@@ -155,6 +155,7 @@ uv run prospector dashboard
 |---|---|
 | Overview | The current run with Pause, Resume and Stop; how many sites are at each step; what needs you |
 | Sites | All sites: search, filter, sort, select, export exactly what you see. A click opens the evidence, guidelines and contacts next to the list |
+| Marketplace | Only the sites that take guest posts, as cards: price, link type, article length, contact, sample article. Filter by category, link type, price and language; keep a shortlist; exclude a site; export the list |
 | Review | Doubtful labels, one at a time: `1` dofollow, `2` nofollow, `3` mixed, `4` unknown, `S` skip, `Z` undo |
 | Runs | Every run, its live log, and failures by cause with a retry for the temporary ones |
 | Settings | Niches, footprints, blocklist, limits, schedule, search budget, your own list of sites |
@@ -168,6 +169,10 @@ uv run prospector dashboard
   that were paid for are not repeated. **Stop**: workers stop after the page they are on, the
   finished sites are kept, and the others wait for the next run.
 - **A label you set by hand stays.** If a later crawl disagrees, the site comes back to Review.
+- **Category and niche are two things.** The niche is the topic of the search that found the site.
+  The category is what the site is about, from its own words: the topics it accepts, its article
+  titles and its name. If these do not tell, it says "Not known". A category you choose on the card
+  stays, whatever a later crawl finds.
 - A worker without a sign of life for 60 seconds is shown as offline. If none is left, the run
   fails with a message instead of running for ever, and can be resumed.
 - Every action is written to `audit_log`, with the name from Settings, the old and the new value.

@@ -69,6 +69,7 @@ from prospector.crawler.rate_limiter import DomainRateLimiter, RedisRateLimiter
 from prospector.crawler.robots import RobotsUnavailableError
 from prospector.crawler.terms import find_scraping_prohibition
 from prospector.extractors.articles import BODY_ZONES, extract_article, published_date
+from prospector.extractors.categories import categorise
 from prospector.extractors.guest_page import is_invitation
 from prospector.extractors.guest_signs import GuestSign, listing_sign, page_sign
 from prospector.extractors.site import SiteExtraction, extract_site
@@ -586,6 +587,14 @@ def _store_extraction(
     repos.websites.set_info(
         website_id, site_name=info.site_name, language=info.language, country=info.country
     )
+    category = categorise(
+        name=info.site_name,
+        topics=ex.guidelines.topics if ex.guidelines else (),
+        titles=[a.title for a in ex.articles],
+        summary=ex.guidelines.summary if ex.guidelines else None,
+    )
+    if category or not partial:  # a crawl that was cut short may only not have seen enough
+        repos.websites.set_found_category(website_id, category)
     if (g := ex.guidelines) is not None:
         repos.guest_post_pages.upsert(
             website_id,

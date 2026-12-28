@@ -33,6 +33,8 @@ STAGES = (
 class SiteFilter:
     q: str = ""
     niche: Sequence[str] = ()
+    category: Sequence[str] = ()
+    language: Sequence[str] = ()
     label: Sequence[str] = ()
     status: Sequence[str] = ()
     pricing: Sequence[str] = ()
@@ -42,6 +44,7 @@ class SiteFilter:
     review: bool = False
     run_id: str | None = None
     excluded: bool = False
+    shortlisted: bool = False
     ids: Sequence[int] | None = field(default=None)
 
 
@@ -102,6 +105,10 @@ def _filtered(stmt: Select, flt: SiteFilter) -> Select:
         )
     if flt.niche:
         where.append(_any_of(Website.niche, flt.niche))
+    if flt.category:
+        where.append(_any_of(Website.category, flt.category))
+    if flt.language:
+        where.append(_any_of(Website.language, flt.language))
     if flt.label:
         where.append(_any_of(LinkPolicy.final_label, flt.label))
     if flt.status:
@@ -115,6 +122,8 @@ def _filtered(stmt: Select, flt: SiteFilter) -> Select:
         where.append(LinkPolicy.confidence >= flt.min_confidence)
     if flt.stage and flt.stage != "discovered":
         where.append(_stage(flt.stage))
+    if flt.shortlisted:
+        where.append(Website.shortlisted.is_(True))
     if flt.review:
         where.append(NEEDS_REVIEW)
     if flt.run_id:
@@ -140,6 +149,8 @@ SORTS: dict[str, Any] = {
     "confidence": LinkPolicy.confidence,
     "pricing": PRICING,
     "last_crawled": Website.last_crawled,
+    "first_seen": Website.first_seen,
+    "category": Website.category,
     "status": Website.status,
 }
 
@@ -193,6 +204,8 @@ def list_sites(
                 "contacts": [k for k, found in (("email", email), ("form", form)) if found],
                 "last_crawled": w.last_crawled,
                 "excluded": w.excluded,
+                "category": w.category,
+                "shortlisted": w.shortlisted,
             }
         )
     return rows
@@ -210,17 +223,23 @@ def pipeline_counts(session: Session) -> dict[str, int]:
     return dict(row._mapping)
 
 
-def facets(session: Session) -> dict[str, dict[str, int]]:
+MARKET = SiteFilter(stage="stored", has=("guidelines",))  # sites that take guest posts
+
+
+def facets(session: Session, flt: SiteFilter | None = None) -> dict[str, dict[str, int]]:
     """How many sites each filter value has, for the filter menus."""
+    flt = flt or SiteFilter()
     out: dict[str, dict[str, int]] = {}
     for name, column in (
         ("niche", Website.niche),
+        ("category", Website.category),
+        ("language", Website.language),
         ("label", LinkPolicy.final_label),
         ("status", Website.status),
         ("pricing", PRICING),
     ):
         value = column.label("value")
-        sub = _filtered(_base(value), SiteFilter()).subquery()
+        sub = _filtered(_base(value), flt).subquery()
         stmt = select(sub.c.value, func.count()).group_by(sub.c.value)
         out[name] = {v or NO_VALUE: n for v, n in session.execute(stmt)}
     return out

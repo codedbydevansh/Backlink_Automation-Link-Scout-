@@ -10,6 +10,7 @@ import { overlay } from "./lib/store";
 import { CommandMenu, ShortcutList } from "./screens/CommandMenu";
 import { DevComponents } from "./screens/DevComponents";
 import { Login } from "./screens/Login";
+import { Marketplace } from "./screens/Marketplace";
 import { Overview } from "./screens/Overview";
 import { Review } from "./screens/Review";
 import { RunPage, Runs } from "./screens/Runs";
@@ -39,7 +40,7 @@ const client: QueryClient = new QueryClient({
   },
 });
 
-const TITLES: Record<string, string> = { "": "Overview", sites: "Sites", review: "Review", runs: "Runs", settings: "Settings" };
+const TITLES: Record<string, string> = { "": "Overview", sites: "Sites", marketplace: "Marketplace", review: "Review", runs: "Runs", settings: "Settings" };
 
 function Screens() {
   const queries = useQueryClient();
@@ -58,6 +59,7 @@ function Screens() {
       <Routes>
         <Route path="/" element={<Overview />} />
         <Route path="/sites" element={<Sites />} />
+        <Route path="/marketplace" element={<Marketplace />} />
         <Route path="/review" element={<Review />} />
         <Route path="/runs" element={<Runs />} />
         <Route path="/runs/:runId" element={<RunPage />} />
