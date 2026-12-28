@@ -1,15 +1,15 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Ban, Bookmark, BookmarkCheck, ChevronDown, ChevronLeft, ChevronRight, Download, Filter, Search, Undo2 } from "lucide-react";
+import { Ban, Bookmark, BookmarkCheck, ChevronDown, ChevronLeft, ChevronRight, Download, Filter, Info, Search, Undo2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { type Facets, type FilterIn, http, type MarketSite, ok, type Selection } from "../api/client";
 import { cx } from "../lib/cx";
 import { useBulk, useCategories, useExport, useMarketFacets } from "../lib/data";
-import { chips, facetValues, filterQuery, HAS, type ListKey, readFilter, valueName } from "../lib/filters";
-import { count, num, shortDate } from "../lib/format";
+import { chips, facetValues, filterQuery, HAS, type LimitKey, LIMITS, type ListKey, readFilter, readLimit, valueName } from "../lib/filters";
+import { count, num, short, shortDate, yearsSince } from "../lib/format";
 import { useKeys } from "../lib/keys";
 import { Button, Chip, ExternalLink, IconButton, Input } from "../ui/basics";
-import { Checkbox, Menu, MenuItem, MenuLine } from "../ui/overlays";
+import { Checkbox, Dialog, Menu, MenuItem, MenuLine, Tip } from "../ui/overlays";
 import { Header } from "../ui/shell";
 import { Empty, Failure, Skeleton } from "../ui/states";
 import { LabelBadge } from "../ui/status";
@@ -18,6 +18,11 @@ import { SitePanel } from "./SitePanel";
 const PAGE = 25;
 const SORTS: Record<string, string> = {
   "confidence.desc": "Best link evidence",
+  "traffic.desc": "Most traffic",
+  "link_rank.desc": "Highest link rank",
+  "linking_sites.desc": "Most linking sites",
+  "spam_score.asc": "Lowest spam score",
+  "registered_on.asc": "Oldest domain",
   "first_seen.desc": "Newest first",
   "last_crawled.desc": "Last checked",
   "domain.asc": "Domain, A to Z",
@@ -67,16 +72,70 @@ function Values({ name, title, facets, chosen, onToggle }: {
   );
 }
 
-/* --------------------------------------------------------------------------- card */
-
-function Fact({ name, children, missing }: { name: string; children: ReactNode; missing?: boolean }) {
+function Limit({ name, label, value, onChange }: { name: LimitKey; label: string; value: number | null; onChange: (value: string | null) => void }) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  useEffect(() => setText((old) => (readLimit(name, old) === value ? old : value === null ? "" : String(value))), [name, value]);
+  const wrong = text.trim() !== "" && readLimit(name, text) === null;
+  useEffect(() => {
+    if (wrong || readLimit(name, text) === value) return;
+    const wait = setTimeout(() => onChange(text.trim() || null), 300);
+    return () => clearTimeout(wait);
+  }, [text, value, wrong, name, onChange]);
   return (
-    <div className="min-w-0">
-      <dt className="text-meta text-text-3">{name}</dt>
-      <dd className={cx("wrap-any", missing ? "text-text-3" : "text-text")}>{children}</dd>
+    <div className="mb-2">
+      <label htmlFor={name} className="mb-1 block text-meta text-text-3">{label}</label>
+      <Input id={name} inputMode="numeric" value={text} aria-invalid={wrong} aria-describedby={wrong ? `${name}-wrong` : undefined} onChange={(e) => setText(e.target.value)} />
+      {wrong && <p id={`${name}-wrong`} role="alert" className="mt-1 text-meta text-bad">A whole number from 0{LIMITS[name] <= 100 ? ` to ${LIMITS[name]}` : ""}.</p>}
     </div>
   );
 }
+
+/* --------------------------------------------------------------------------- card */
+
+/** What each number means. The same words stand in the tips and in "About these numbers". */
+const ABOUT = {
+  "Link rank": "How strong the links to this site are, from 0 to 100. Higher is better. It comes from DataForSEO and is not the DR of Ahrefs.",
+  "Linking sites": "How many different websites link to this site. More useful than the number of backlinks.",
+  Backlinks: "All links from other websites. One website can give thousands of them.",
+  "Monthly traffic": "Estimated visits from Google in one month, all countries together. An estimate, not a measurement.",
+  "Google keywords": "On how many Google result pages the site appears, as far as DataForSEO knows.",
+  "Spam score": "Signs of a low-quality site, from 0% to 100%. Lower is better.",
+  "Domain age": "Time since the domain was registered, from the public domain records.",
+  "Link evidence": "How sure Link Scout is about the link type, from the links in real guest articles.",
+} as const;
+
+function Row({ name, children, missing, exact }: { name: string; children: ReactNode; missing?: boolean; exact?: string }) {
+  const about = (ABOUT as Record<string, string>)[name];
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="shrink-0 text-text-3">
+        {about ? <Tip text={about}><span className="cursor-help">{name}</span></Tip> : name}
+      </dt>
+      <dd title={exact} className={cx("wrap-any min-w-0 text-right", missing ? "text-text-3" : "font-medium text-text")}>{children}</dd>
+    </div>
+  );
+}
+
+function Block({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="min-w-0">
+      <h3 className="mb-1 text-meta font-semibold text-text">{title}</h3>
+      <dl className="flex flex-col gap-1">{children}</dl>
+    </section>
+  );
+}
+
+/** "Not checked": never asked. "No data": asked, and the source knows nothing. */
+function Amount({ name, value, asked, show = short }: { name: string; value: number | null | undefined; asked: boolean; show?: (n: number) => string }) {
+  if (!asked && value == null) return <Row name={name} missing>Not checked</Row>;
+  if (value == null) return <Row name={name} missing>No data</Row>;
+  return <Row name={name} exact={num(value)}>{show(value)}</Row>;
+}
+
+const age = (day: string) => {
+  const years = yearsSince(day);
+  return years ? count(years, "year") : "Under 1 year";
+};
 
 function Card({ site: s, open, busy, onOpen, onAct }: {
   site: MarketSite; open: boolean; busy: boolean; onOpen: () => void;
@@ -84,6 +143,8 @@ function Card({ site: s, open, busy, onOpen, onAct }: {
 }) {
   const categories = useCategories();
   const price = s.pricing && s.pricing !== "not_stated";
+  const n = s.numbers;
+  const asked = Boolean(n?.checked_at);
   return (
     <li className={cx("rounded-panel border bg-panel", open ? "border-accent" : "border-line")}>
       <article aria-label={s.domain}>
@@ -92,8 +153,12 @@ function Card({ site: s, open, busy, onOpen, onAct }: {
             <h2 className="min-w-0">
               <button type="button" onClick={onOpen} className="press wrap-any rounded-[4px] text-left text-[15px] font-semibold text-text hover:text-accent-text">{s.domain}</button>
             </h2>
-            {s.site_name && <p className="wrap-any line-clamp-1 text-meta text-text-3">{s.site_name}</p>}
+            <p className="wrap-any line-clamp-1 text-meta text-text-3">{[s.site_name, s.language && valueName("language", s.language)].filter(Boolean).join(" · ")}</p>
           </div>
+          <dl className="mr-2">
+            <dt className="text-meta text-text-3">Guest post price</dt>
+            <dd className={price ? "font-semibold text-text" : "text-text-3"}>{valueName("pricing", s.pricing ?? "not_stated")}</dd>
+          </dl>
           <div className="flex items-center gap-1">
             <Menu align="end" trigger={
               <Button aria-label={`${s.category ?? "Category not known"}. Change the category of ${s.domain}`} disabled={busy}>
@@ -116,20 +181,32 @@ function Card({ site: s, open, busy, onOpen, onAct }: {
           </div>
         </div>
 
-        <dl className="grid grid-cols-[repeat(auto-fill,minmax(128px,1fr))] gap-x-4 gap-y-3 px-4 py-3">
-          <Fact name="Guest post price" missing={!price}>{valueName("pricing", s.pricing ?? "not_stated")}</Fact>
-          <Fact name="Link type">
-            <LabelBadge label={s.label} byHand={s.manual} />
-            {s.needs_review && s.label !== "unknown" && <span className="ml-1.5 text-meta text-warn">not sure</span>}
-          </Fact>
-          <Fact name="Article length" missing={!s.word_count}>{s.word_count ?? "Not stated"}</Fact>
-          <Fact name="Contact" missing={!s.contacts.length}>
-            {[s.emails > 0 && count(s.emails, "email"), s.contacts.includes("form") && "form"].filter(Boolean).join(", ") || "None found"}
-          </Fact>
-          <Fact name="Language" missing={!s.language}>
-            {[valueName("language", s.language ?? "none"), s.country].filter(Boolean).join(", ")}
-          </Fact>
-        </dl>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-x-8 gap-y-4 px-4 py-3">
+          <Block title="Authority">
+            <Amount name="Link rank" value={n?.link_rank} asked={asked} />
+            <Amount name="Linking sites" value={n?.linking_sites} asked={asked} />
+            <Amount name="Backlinks" value={n?.backlinks} asked={asked} />
+          </Block>
+          <Block title="Reach">
+            <Amount name="Monthly traffic" value={n?.traffic} asked={asked} show={(v) => (v < 100 ? "< 100" : short(v))} />
+            <Amount name="Google keywords" value={n?.keywords} asked={asked} />
+            <Row name="Country" missing={!s.country}>{s.country ?? "Not known"}</Row>
+          </Block>
+          <Block title="Trust and risk">
+            <Amount name="Spam score" value={n?.spam_score} asked={asked} show={(v) => `${v}%`} />
+            <Row name="Domain age" missing={!n?.registered_on} exact={n?.registered_on ? `Registered ${shortDate(n.registered_on)}` : undefined}>
+              {n?.registered_on ? age(n.registered_on) : n?.age_checked_at ? "No data" : "Not checked"}
+            </Row>
+            <Row name="Link evidence" missing={!s.confidence}>{s.confidence ? `${Math.round(s.confidence * 100)}%` : "None yet"}</Row>
+          </Block>
+          <Block title="Order terms">
+            <Row name="Link type"><LabelBadge label={s.label} byHand={s.manual} /></Row>
+            <Row name="Article length" missing={!s.word_count}>{s.word_count ?? "Not stated"}</Row>
+            <Row name="Contact" missing={!s.contacts.length}>
+              {[s.emails > 0 && count(s.emails, "email"), s.contacts.includes("form") && "form"].filter(Boolean).join(", ") || "None found"}
+            </Row>
+          </Block>
+        </div>
 
         {(price || s.topics.length > 0) && (
           <div className="flex flex-col gap-1 px-4 pb-3 text-meta">
@@ -159,13 +236,16 @@ export function Marketplace() {
   const sorting = SORTS[params.get("sort") ?? ""] ? (params.get("sort") as string) : "confidence.desc";
   const page = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
   const openId = Number(params.get("site")) || null;
+  const [about, setAbout] = useState(false);
   const [narrow, setNarrow] = useState(false); // small windows: the filters are folded away
   const scroller = useRef<HTMLDivElement>(null);
 
   const update = useCallback(
     (changes: Record<string, string | string[] | null>, keepPage = false) =>
-      setParams((old) => {
-        const next = new URLSearchParams(old);
+      setParams(() => {
+        // from the address itself: two changes in the same moment would both start from the
+        // same old state here, and the second would undo the first
+        const next = new URLSearchParams(window.location.search);
         if (!keepPage) next.delete("page");
         for (const [key, value] of Object.entries(changes)) {
           next.delete(key);
@@ -186,6 +266,12 @@ export function Marketplace() {
     const now = (filter[key] ?? []) as string[];
     update({ [key]: on ? [...now, value] : now.filter((v) => v !== value) });
   };
+
+  const limits = useMemo(() => ({
+    min_traffic: (v: string | null) => update({ min_traffic: v }),
+    min_rank: (v: string | null) => update({ min_rank: v }),
+    max_spam: (v: string | null) => update({ max_spam: v }),
+  }), [update]);
 
   const query = filterQuery(filter);
   const [sort, order] = sorting.split(".") as [string, "asc" | "desc"];
@@ -261,6 +347,12 @@ export function Marketplace() {
             {GROUPS.map(([name, title]) => (
               <Values key={name} name={name} title={title} facets={facets.data} chosen={(filter[name] ?? []) as string[]} onToggle={(v, on) => toggle(name, v, on)} />
             ))}
+            <Group title="Numbers">
+              <Limit name="min_traffic" label="Monthly traffic, at least" value={filter.min_traffic ?? null} onChange={limits.min_traffic} />
+              <Limit name="min_rank" label="Link rank, at least (0 to 100)" value={filter.min_rank ?? null} onChange={limits.min_rank} />
+              <Limit name="max_spam" label="Spam score, at most (%)" value={filter.max_spam ?? null} onChange={limits.max_spam} />
+              <Button kind="quiet" className="-ml-2.5 text-meta" icon={<Info size={13} />} onClick={() => setAbout(true)}>About these numbers</Button>
+            </Group>
             <Group title="Contact">
               {(["email", "form"] as const).map((v) => <Checkbox key={v} showLabel label={HAS[v] ?? v} checked={filter.has?.includes(v) ?? false} onChange={(on) => toggle("has", v, on)} />)}
             </Group>
@@ -305,6 +397,13 @@ export function Marketplace() {
         </div>
       </div>
       {openId && <SitePanel id={openId} focusOnOpen onClose={close} />}
+      <Dialog open={about} onClose={() => setAbout(false)} title="About these numbers" description="They come from outside sources, not from the sites themselves. Look at several of them together, and at a sample article." width={520}>
+        <dl className="flex flex-col gap-3">
+          {Object.entries(ABOUT).map(([name, text]) => (
+            <div key={name}><dt className="font-medium text-text">{name}</dt><dd className="text-text-2">{text}</dd></div>
+          ))}
+        </dl>
+      </Dialog>
     </div>
   );
 }

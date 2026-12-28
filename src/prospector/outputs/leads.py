@@ -17,6 +17,7 @@ from prospector.storage.models import (
     GuestPostPage,
     LinkPolicy,
     SampleArticle,
+    SiteNumbers,
     SiteStatus,
     Website,
 )
@@ -53,6 +54,13 @@ COLUMNS = [
     "editors",
     "contact_source_urls",
     "sample_articles",
+    "monthly_traffic",
+    "google_keywords",
+    "linking_sites",
+    "backlinks",
+    "link_rank",
+    "spam_score",
+    "domain_registered",
     "first_seen",
     "last_crawled",
 ]
@@ -92,6 +100,10 @@ def safe_cell(value: object) -> object:
 
 def _fmt_dt(value: datetime | None) -> str:
     return value.isoformat(timespec="seconds") if value else ""
+
+
+def _or_empty(value: int | None) -> int | str:
+    return "" if value is None else value  # 0 is a number too
 
 
 def lead_rows(
@@ -153,8 +165,12 @@ def lead_rows(
         ).all()
     )
 
+    stmt = select(SiteNumbers).where(SiteNumbers.website_id.in_(ids))
+    numbers = {n.website_id: n for n in session.execute(stmt).scalars()}
+
     rows = []
     for w, p in sites:
+        n = numbers.get(w.id) or SiteNumbers()
         p = p or _NOT_CLASSIFIED
         page = pages.get(w.id)
         found = contacts.get(w.id, {})
@@ -191,6 +207,13 @@ def lead_rows(
                 "editors": SEP.join(found.get(ContactType.EDITOR.value, [])),
                 "contact_source_urls": SEP.join(sources.get(w.id, [])),
                 "sample_articles": article_counts.get(w.id, 0),
+                "monthly_traffic": _or_empty(n.traffic),
+                "google_keywords": _or_empty(n.keywords),
+                "linking_sites": _or_empty(n.linking_sites),
+                "backlinks": _or_empty(n.backlinks),
+                "link_rank": _or_empty(n.link_rank),
+                "spam_score": _or_empty(n.spam_score),
+                "domain_registered": n.registered_on.isoformat() if n.registered_on else "",
                 "first_seen": _fmt_dt(w.first_seen),
                 "last_crawled": _fmt_dt(w.last_crawled),
             }

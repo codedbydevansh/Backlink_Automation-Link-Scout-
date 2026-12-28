@@ -828,6 +828,52 @@ def purge_old_contacts(
     typer.echo(f"{verb} {n} contact(s) last found before {cutoff:%Y-%m-%d} ({months} months).")
 
 
+@app.command("site-numbers")
+def site_numbers_cmd(
+    ctx: typer.Context,
+    max_cost: Annotated[
+        float, typer.Option("--max-cost", min=0, help="Never spend more than this, in USD.")
+    ] = 0.25,
+    older_than: Annotated[
+        int, typer.Option("--older-than", min=1, help="Also renew numbers older than N days.")
+    ] = 90,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Only say how many sites, and what it costs.")
+    ] = False,
+) -> None:
+    """Traffic, backlinks, spam score and domain age for the marketplace's sites."""
+    from prospector import site_numbers as numbers
+    from prospector.discovery.providers import SearchProviderError, make_provider
+    from prospector.discovery.providers.dataforseo import DataForSeoProvider
+    from prospector.storage.db import session_scope
+    from prospector.storage.models import SiteNumbers
+
+    app_ctx = _app_ctx(ctx)
+    try:
+        factory = _session_factory(app_ctx)
+        with session_scope(factory) as s:
+            n = len(numbers.sites_without(s, SiteNumbers.checked_at, older_than))
+        typer.echo(f"{n} sites need numbers. Price: ${numbers.price(n):.3f} (DataForSEO).")
+        if dry_run:
+            return
+        provider = make_provider(app_ctx)
+        if not isinstance(provider, DataForSeoProvider):
+            _fail("These numbers come from DataForSEO (search.provider: dataforseo).")
+        report = numbers.update_numbers(
+            factory, provider, max_cost=max_cost, older_than_days=older_than, say=typer.echo
+        )
+    except (ConfigError, SearchProviderError) as exc:
+        _fail(exc)
+    except (OperationalError, ProgrammingError) as exc:
+        _db_error(exc)
+    typer.echo(
+        f"Done: numbers for {report.sites} sites (${report.cost_usd:.4f}), "
+        f"age of {report.dates} domains."
+    )
+    if report.stopped:
+        _fail(f"Stopped early: {report.stopped}. What was paid for is saved.")
+
+
 @app.command()
 def metrics(
     ctx: typer.Context,

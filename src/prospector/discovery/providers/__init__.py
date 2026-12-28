@@ -7,6 +7,7 @@ from prospector.discovery.providers import dataforseo, serpapi
 from prospector.discovery.providers.base import (
     AuthError,
     FatalProviderError,
+    NoAnswerError,
     QuotaExceededError,
     RateLimitedError,
     SearchPage,
@@ -21,6 +22,7 @@ __all__ = [
     "AuthError",
     "DataForSeoProvider",
     "FatalProviderError",
+    "NoAnswerError",
     "QuotaExceededError",
     "RateLimitedError",
     "SearchPage",

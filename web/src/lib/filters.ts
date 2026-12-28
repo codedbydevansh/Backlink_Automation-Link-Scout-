@@ -4,6 +4,14 @@ import { LABEL_NAMES, siteStatusName } from "../ui/status";
 /** The Sites filter lives in the address, with the same names as in the API. */
 
 export const NONE = "none";
+/** Limits on numbers: address and API use the same names. */
+export const LIMITS = { min_traffic: 10 ** 12, min_rank: 100, max_spam: 100 } as const;
+export type LimitKey = keyof typeof LIMITS;
+const LIMIT_KEYS = Object.keys(LIMITS) as LimitKey[];
+export function readLimit(key: LimitKey, text: string | null): number | null {
+  const n = text && /^\d+$/.test(text.trim()) ? Number(text) : null;
+  return n !== null && n <= LIMITS[key] ? n : null;
+}
 const LISTS = ["category", "language", "niche", "label", "status", "pricing", "has"] as const;
 export type ListKey = (typeof LISTS)[number];
 
@@ -16,6 +24,7 @@ export const STAGES: Record<string, string> = {
   stored: "Stored", skipped: "Skipped", failed: "Failed",
 };
 export const FILTER_NAMES: Record<string, string> = {
+  min_traffic: "Monthly traffic", min_rank: "Link rank", max_spam: "Spam score",
   category: "Category", language: "Language", shortlisted: "Shortlist",
   niche: "Niche", label: "Label", status: "Status", pricing: "Pricing", has: "Has",
   min_confidence: "Confidence", stage: "Stage", review: "Review", run_id: "Run", excluded: "Excluded",
@@ -58,6 +67,9 @@ export function readFilter(params: URLSearchParams): FilterIn {
     run_id: params.get("run_id"),
     excluded: params.get("excluded") === "true",
     shortlisted: params.get("shortlisted") === "true",
+    min_traffic: readLimit("min_traffic", params.get("min_traffic")),
+    min_rank: readLimit("min_rank", params.get("min_rank")),
+    max_spam: readLimit("max_spam", params.get("max_spam")),
   };
 }
 
@@ -72,6 +84,7 @@ export function filterQuery(f: FilterIn): Record<string, string | string[]> {
   if (f.run_id) out.run_id = f.run_id;
   if (f.excluded) out.excluded = "true";
   if (f.shortlisted) out.shortlisted = "true";
+  for (const key of LIMIT_KEYS) if (f[key] !== null && f[key] !== undefined) out[key] = String(f[key]);
   return out;
 }
 
@@ -84,6 +97,8 @@ export function chips(f: FilterIn): ChipInfo[] {
       name: FILTER_NAMES[key] ?? key,
       value:
         key === "min_confidence" ? `at least ${Math.round(Number(value) * 100)}%`
+        : key === "min_traffic" || key === "min_rank" ? `at least ${Number(value).toLocaleString("en-US")}`
+        : key === "max_spam" ? `at most ${Number(value)}%`
         : key === "review" ? "needs a decision"
         : key === "excluded" ? "only excluded sites"
         : key === "shortlisted" ? "only these"

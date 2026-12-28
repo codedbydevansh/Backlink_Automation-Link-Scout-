@@ -7,7 +7,7 @@ import csv
 import io
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -38,6 +38,7 @@ from prospector.storage.models import (
     LinkPolicy,
     RunItem,
     SampleArticle,
+    SiteNumbers,
     Website,
 )
 from prospector.storage.repositories import Repos
@@ -829,6 +830,38 @@ def test_marketplace_filters_sorting_and_pages(client, market) -> None:
     assert cards(client, limit=1, offset=1) == ["mixed.com"]
     assert client.get("/api/market", params={"sort": "price; drop"}).status_code == 422
     assert client.get("/api/market", params={"limit": 101}).status_code == 422
+
+
+def test_numbers_on_the_card_as_filters_in_order_and_in_the_export(client, factory, market) -> None:
+    assert client.get("/api/market").json()["rows"][0]["numbers"] is None
+    with session_scope(factory) as s:
+        s.add(
+            SiteNumbers(
+                website_id=market["mixed.com"], traffic=0, keywords=3, link_rank=20, spam_score=40,
+                backlinks=None, linking_sites=7, checked_at=datetime(2026, 12, 1, tzinfo=UTC),
+                registered_on=date(2010, 5, 6),
+            )
+        )  # fmt: skip
+    rows = {r["domain"]: r for r in client.get("/api/market").json()["rows"]}
+    numbers = rows["mixed.com"]["numbers"]
+    assert (numbers["traffic"], numbers["backlinks"], numbers["registered_on"]) == (
+        0, None, "2010-05-06",
+    )  # fmt: skip
+    # a site without the number never passes a filter on it
+    assert cards(client, min_traffic=0) == ["mixed.com"]
+    assert cards(client, min_traffic=1) == []
+    assert cards(client, min_rank=20, max_spam=40) == ["mixed.com"]
+    assert cards(client, max_spam=39) == []
+    # ... and comes last in either order
+    for order in ("asc", "desc"):
+        assert cards(client, sort="traffic", order=order) == ["mixed.com", "good.com"]
+    assert client.get("/api/market", params={"min_rank": 101}).status_code == 422
+
+    answer = client.post("/api/sites/export", json={"filter": {"min_traffic": 0}})
+    (row,) = csv.DictReader(io.StringIO(answer.text.lstrip("\ufeff")))
+    assert (row["monthly_traffic"], row["backlinks"], row["domain_registered"]) == (
+        "0", "", "2010-05-06",
+    )  # fmt: skip
 
 
 def test_shortlist_block_and_category_by_hand(client, factory, market) -> None:

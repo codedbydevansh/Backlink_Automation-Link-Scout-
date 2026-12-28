@@ -43,9 +43,33 @@ test("sorting, pages and search", async ({ page }) => {
   await expect(page.getByText("No sites match")).toBeVisible();
 });
 
+test("numbers: short on the card, whole in the tip, as limits and in order", async ({ page }) => {
+  await sitesOf(page, "sort=traffic.desc");
+  const first = cards(page).first();
+  const traffic = first.getByRole("definition").filter({ hasText: /^[\d.]+K$/ }).first();
+  await expect(traffic).toHaveAttribute("title", /^\d{1,3}(,\d{3})+$/);
+  await first.getByText("Link rank").hover();
+  await expect(page.getByRole("tooltip")).toContainText("not the DR of Ahrefs");
+  const filters = page.getByRole("region", { name: "Filters" });
+  await filters.getByLabel("Spam score, at most").fill("8");
+  await filters.getByLabel("Link rank, at least").fill("70");
+  await expect(page).toHaveURL(/max_spam=8/);
+  await expect(page).toHaveURL(/min_rank=70/);
+  await expect(page.getByRole("button", { name: "Remove filter Spam score: at most 8%" })).toBeVisible();
+  const rank = async () => Number(await first.getByRole("region", { name: "Authority" }).getByRole("definition").first().innerText());
+  await expect.poll(rank).toBeGreaterThanOrEqual(70);
+  await filters.getByLabel("Link rank, at least").fill("900");
+  await expect(filters.getByRole("alert")).toHaveText("A whole number from 0 to 100.");
+  await expect(page).toHaveURL(/min_rank=70/); // the last sensible value stays
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await expect(filters.getByLabel("Spam score, at most")).toHaveValue("");
+  await filters.getByRole("button", { name: "About these numbers" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Lower is better");
+});
+
 test("shortlist, category by hand, exclude and undo", async ({ page }) => {
   await sitesOf(page, "q=amber-pixel-lab");
-  const name = await cards(page).first().getByRole("heading").innerText();
+  const name = await cards(page).first().getByRole("heading", { level: 2 }).innerText();
   await page.goto(`/marketplace?q=${name}`);
   const card = page.getByRole("article", { name });
   await card.getByRole("button", { name: "Add to the shortlist" }).click();
@@ -71,8 +95,8 @@ test("shortlist, category by hand, exclude and undo", async ({ page }) => {
 test("the details open by keyboard and close again", async ({ page }) => {
   await sitesOf(page, "q=cedar-orbit");
   const first = cards(page).first();
-  const name = await first.getByRole("heading").innerText();
-  await first.getByRole("heading").getByRole("button").focus();
+  const name = await first.getByRole("heading", { level: 2 }).innerText();
+  await first.getByRole("heading", { level: 2 }).getByRole("button").focus();
   await page.keyboard.press("Enter");
   const panel = page.getByRole("complementary", { name: "Site details" });
   await expect(panel.getByRole("heading", { level: 2 })).toHaveText(name);
@@ -82,7 +106,7 @@ test("the details open by keyboard and close again", async ({ page }) => {
 
 test("next to the details no word on a card is torn apart", async ({ page }) => {
   await sitesOf(page, "label=dofollow&pricing=sponsored");
-  await cards(page).first().getByRole("heading").getByRole("button").click();
+  await cards(page).first().getByRole("heading", { level: 2 }).getByRole("button").click();
   await expect(page.getByRole("complementary", { name: "Site details" })).toBeVisible();
   for (const width of [1440, 1280, 1024, 390]) {
     await page.setViewportSize({ width, height: 900 });

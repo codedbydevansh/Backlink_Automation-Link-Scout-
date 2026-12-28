@@ -16,6 +16,7 @@ from prospector.storage.models import (
     ItemState,
     LinkPolicy,
     RunItem,
+    SiteNumbers,
     SiteStatus,
     Website,
 )
@@ -45,6 +46,10 @@ class SiteFilter:
     run_id: str | None = None
     excluded: bool = False
     shortlisted: bool = False
+    # sites without that number are left out
+    min_traffic: int | None = None
+    min_rank: int | None = None
+    max_spam: int | None = None
     ids: Sequence[int] | None = field(default=None)
 
 
@@ -124,6 +129,15 @@ def _filtered(stmt: Select, flt: SiteFilter) -> Select:
         where.append(_stage(flt.stage))
     if flt.shortlisted:
         where.append(Website.shortlisted.is_(True))
+    limits = []
+    if flt.min_traffic is not None:
+        limits.append(SiteNumbers.traffic >= flt.min_traffic)
+    if flt.min_rank is not None:
+        limits.append(SiteNumbers.link_rank >= flt.min_rank)
+    if flt.max_spam is not None:
+        limits.append(SiteNumbers.spam_score <= flt.max_spam)
+    if limits:
+        where.append(exists().where(SiteNumbers.website_id == Website.id, *limits))
     if flt.review:
         where.append(NEEDS_REVIEW)
     if flt.run_id:
@@ -139,6 +153,12 @@ def _base(*columns) -> Select:
     )
 
 
+def _number(column):
+    """For sorting. No join: the plain list of sites has no use for these numbers."""
+    stmt = select(column).where(SiteNumbers.website_id == Website.id)
+    return stmt.correlate(Website).scalar_subquery()
+
+
 _LABEL_ORDER = case(
     {"dofollow": 0, "mixed": 1, "nofollow": 2, "unknown": 3}, value=LinkPolicy.final_label, else_=4
 )
@@ -151,6 +171,11 @@ SORTS: dict[str, Any] = {
     "last_crawled": Website.last_crawled,
     "first_seen": Website.first_seen,
     "category": Website.category,
+    "traffic": _number(SiteNumbers.traffic),
+    "link_rank": _number(SiteNumbers.link_rank),
+    "linking_sites": _number(SiteNumbers.linking_sites),
+    "spam_score": _number(SiteNumbers.spam_score),
+    "registered_on": _number(SiteNumbers.registered_on),
     "status": Website.status,
 }
 

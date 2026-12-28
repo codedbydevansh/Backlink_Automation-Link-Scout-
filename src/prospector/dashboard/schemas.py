@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -45,6 +45,20 @@ class SitePage(BaseModel):
     rows: list[SiteRow]
 
 
+class NumbersOut(BaseModel):
+    """From outside sources; None: that source has no data about the site."""
+
+    traffic: int | None
+    keywords: int | None
+    backlinks: int | None
+    linking_sites: int | None
+    link_rank: int | None
+    spam_score: int | None
+    checked_at: datetime | None  # None: never asked
+    registered_on: date | None
+    age_checked_at: datetime | None
+
+
 class MarketSite(SiteRow):
     """A site that takes guest posts, with what somebody needs to choose it."""
 
@@ -58,6 +72,7 @@ class MarketSite(SiteRow):
     emails: int
     sample_url: str | None  # the newest guest article that was read
     sample_title: str | None
+    numbers: NumbersOut | None
 
 
 class MarketPage(BaseModel):
@@ -186,6 +201,9 @@ class FilterIn(_In):
     run_id: str | None = None
     excluded: bool = False
     shortlisted: bool = False
+    min_traffic: int | None = Field(None, ge=0, le=10**12)
+    min_rank: int | None = Field(None, ge=0, le=100)
+    max_spam: int | None = Field(None, ge=0, le=100)
 
 
 class Selection(_In):

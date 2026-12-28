@@ -4,6 +4,17 @@ const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 export const num = (n: number) => whole.format(n);
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+/** 577,820 as 577.8K; the full number belongs in a title or a tip next to it. */
+export const short = (n: number) => compact.format(n);
+
+/** Whole years since a day such as 2009-03-04. */
+export function yearsSince(day: string, now = new Date()): number {
+  const from = new Date(`${day}T00:00:00Z`);
+  const birthday = Date.UTC(now.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate());
+  return Math.max(0, now.getUTCFullYear() - from.getUTCFullYear() - (birthday > now.getTime() ? 1 : 0));
+}
+
 export const count = (n: number, one: string, many = `${one}s`) =>
   `${num(n)} ${n === 1 ? one : many}`;
 export const fullDate = (iso: string) => dateTime.format(new Date(iso));

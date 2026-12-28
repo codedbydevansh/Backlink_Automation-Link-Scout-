@@ -169,6 +169,10 @@ uv run prospector dashboard
   that were paid for are not repeated. **Stop**: workers stop after the page they are on, the
   finished sites are kept, and the others wait for the next run.
 - **A label you set by hand stays.** If a later crawl disagrees, the site comes back to Review.
+- **Numbers on the cards** come from outside sources, once somebody runs `prospector site-numbers`.
+  Traffic, keywords, backlinks and spam score are estimates of DataForSEO (about $0.13 for 100
+  sites); the domain age comes from the public registries and is free. "Link rank" is DataForSEO's
+  own score, not the DR of Ahrefs. "No data" means that the source was asked and knows nothing.
 - **Category and niche are two things.** The niche is the topic of the search that found the site.
   The category is what the site is about, from its own words: the topics it accepts, its article
   titles and its name. If these do not tell, it says "Not known". A category you choose on the card
@@ -219,6 +223,7 @@ All commands accept `--config path/to/config.yaml` (default: `$PROSPECTOR_CONFIG
 | `prospector dashboard [--port 8700] [--demo]` | The dashboard, on this computer only. |
 | `prospector seed-demo [--sites 10000]` | Fill a separate demo database with made-up sites. |
 | `prospector scheduler [--once]` | Daily job: purge old contacts → discover → queue a crawl run. `--once` runs it now and exits (for host cron or Airflow). |
+| `prospector site-numbers [--dry-run] [--max-cost 0.25] [--older-than 90]` | Traffic, backlinks, spam score and domain age for the marketplace's sites that have none yet, or old ones. Says the price first and never passes the limit. In Docker: `docker compose run --rm cli site-numbers` |
 | `prospector purge-old-contacts --months 12 [--dry-run]` | Data retention: delete contact details not found again in the last N calendar months. |
 | `prospector metrics [--port 9100] [--addr 127.0.0.1]` | Prometheus `/metrics`: pages fetched, errors, sites per status, labels, queue length, dead letters, review queue. |
 | `prospector version` | Installed version. |

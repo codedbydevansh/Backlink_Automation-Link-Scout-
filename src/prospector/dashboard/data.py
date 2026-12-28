@@ -27,6 +27,7 @@ from prospector.storage.models import (
     RunItem,
     RunStatus,
     SampleArticle,
+    SiteNumbers,
     Website,
     utcnow,
 )
@@ -245,6 +246,12 @@ def site_page(session: Session, flt: SiteFilter, total: int, **page) -> api.Site
     return api.SitePage(total=total, offset=page["offset"], rows=rows)
 
 
+def _numbers(n: SiteNumbers | None) -> api.NumbersOut | None:
+    if n is None:
+        return None
+    return api.NumbersOut(**{name: getattr(n, name) for name in api.NumbersOut.model_fields})
+
+
 def market_page(session: Session, flt: SiteFilter, total: int, **page) -> api.MarketPage:
     rows = list_sites(session, flt, **page)
     ids = [r["id"] for r in rows]
@@ -261,6 +268,8 @@ def market_page(session: Session, flt: SiteFilter, total: int, **page) -> api.Ma
             .group_by(Contact.website_id)
         ).all()
     )
+    stmt = select(SiteNumbers).where(SiteNumbers.website_id.in_(ids))
+    numbers = {n.website_id: n for n in session.execute(stmt).scalars()}
     samples: dict[int, tuple[str, str | None]] = {}
     stmt = (
         select(SampleArticle.website_id, SampleArticle.url, SampleArticle.title)
@@ -288,6 +297,7 @@ def market_page(session: Session, flt: SiteFilter, total: int, **page) -> api.Ma
                 emails=emails.get(w.id, 0),
                 sample_url=url,
                 sample_title=title,
+                numbers=_numbers(numbers.get(w.id)),
             )
         )
     return api.MarketPage(total=total, offset=page["offset"], rows=out)

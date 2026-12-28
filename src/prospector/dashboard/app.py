@@ -220,12 +220,16 @@ def create_app(
         run_id: str | None = None,
         excluded: bool = False,
         shortlisted: bool = False,
+        min_traffic: Annotated[int | None, Query(ge=0, le=10**12)] = None,
+        min_rank: Annotated[int | None, Query(ge=0, le=100)] = None,
+        max_spam: Annotated[int | None, Query(ge=0, le=100)] = None,
     ) -> SiteFilter:
         return to_filter(
             api.FilterIn(
                 q=q[:200], niche=niche, label=label, status=status, pricing=pricing, has=has,
                 min_confidence=min_confidence, stage=stage, review=review, run_id=run_id,
                 excluded=excluded, category=category, language=language, shortlisted=shortlisted,
+                min_traffic=min_traffic, min_rank=min_rank, max_spam=max_spam,
             )
         )  # fmt: skip
 

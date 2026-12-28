@@ -6,13 +6,15 @@ on PostgreSQL and SQLite and adding a value is a one-line migration.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -160,6 +162,23 @@ class Website(Base):
     sample_articles: Mapped[list[SampleArticle]] = relationship(
         back_populates="website", cascade="all, delete-orphan", passive_deletes=True
     )
+
+
+class SiteNumbers(Base):
+    """What outside sources say about a site (site_numbers.py). NULL: no data there."""
+
+    __tablename__ = "site_numbers"
+
+    website_id: Mapped[int] = mapped_column(ForeignKey("websites.id", **_FK), primary_key=True)
+    traffic: Mapped[int | None] = mapped_column(BigInteger)  # estimated visits from Google a month
+    keywords: Mapped[int | None] = mapped_column(BigInteger)  # result pages that show the site
+    backlinks: Mapped[int | None] = mapped_column(BigInteger)
+    linking_sites: Mapped[int | None] = mapped_column(BigInteger)
+    link_rank: Mapped[int | None] = mapped_column(Integer)  # DataForSEO, 0-100; not Ahrefs' DR
+    spam_score: Mapped[int | None] = mapped_column(Integer)  # 0-100, low is good
+    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    registered_on: Mapped[date | None] = mapped_column(Date)
+    age_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class GuestPostPage(Base):

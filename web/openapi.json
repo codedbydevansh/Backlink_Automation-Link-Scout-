@@ -646,6 +646,60 @@
        "default": false,
        "title": "Shortlisted"
       }
+     },
+     {
+      "name": "min_traffic",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 1000000000000,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Min Traffic"
+      }
+     },
+     {
+      "name": "min_rank",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 100,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Min Rank"
+      }
+     },
+     {
+      "name": "max_spam",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 100,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Max Spam"
+      }
      }
     ],
     "responses": {
@@ -1037,6 +1091,60 @@
        "type": "boolean",
        "default": false,
        "title": "Shortlisted"
+      }
+     },
+     {
+      "name": "min_traffic",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 1000000000000,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Min Traffic"
+      }
+     },
+     {
+      "name": "min_rank",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 100,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Min Rank"
+      }
+     },
+     {
+      "name": "max_spam",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 100,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Max Spam"
       }
      }
     ],
@@ -3990,6 +4098,45 @@
       "type": "boolean",
       "title": "Shortlisted",
       "default": false
+     },
+     "min_traffic": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 1000000000000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min Traffic"
+     },
+     "min_rank": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 100.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min Rank"
+     },
+     "max_spam": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 100.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Spam"
      }
     },
     "additionalProperties": false,
@@ -4451,6 +4598,16 @@
        }
       ],
       "title": "Sample Title"
+     },
+     "numbers": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/NumbersOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object",
@@ -4480,7 +4637,8 @@
      "topics",
      "emails",
      "sample_url",
-     "sample_title"
+     "sample_title",
+     "numbers"
     ],
     "title": "MarketSite",
     "description": "A site that takes guest posts, with what somebody needs to choose it."
@@ -4522,6 +4680,126 @@
      "total"
     ],
     "title": "NicheLabels"
+   },
+   "NumbersOut": {
+    "properties": {
+     "traffic": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Traffic"
+     },
+     "keywords": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Keywords"
+     },
+     "backlinks": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backlinks"
+     },
+     "linking_sites": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Linking Sites"
+     },
+     "link_rank": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Link Rank"
+     },
+     "spam_score": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Spam Score"
+     },
+     "checked_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Checked At"
+     },
+     "registered_on": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Registered On"
+     },
+     "age_checked_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Age Checked At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "traffic",
+     "keywords",
+     "backlinks",
+     "linking_sites",
+     "link_rank",
+     "spam_score",
+     "checked_at",
+     "registered_on",
+     "age_checked_at"
+    ],
+    "title": "NumbersOut",
+    "description": "From outside sources; None: that source has no data about the site."
    },
    "Overview": {
     "properties": {

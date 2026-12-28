@@ -7,7 +7,7 @@ ending, so none of them can exist and nothing can ever be crawled by mistake.
 from __future__ import annotations
 
 import random
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import create_engine, insert, text
 from sqlalchemy.engine import make_url
@@ -25,6 +25,7 @@ from prospector.storage.models import (
     LinkPolicy,
     RunItem,
     SampleArticle,
+    SiteNumbers,
     Website,
     utcnow,
 )
@@ -172,6 +173,24 @@ def _articles(rng: random.Random, wid: int, domain: str, policy: dict) -> list[d
     return out
 
 
+def _site_numbers(rng: random.Random, wid: int, now: datetime) -> dict:
+    known = rng.random() < 0.95  # about the smallest sites nobody has data
+    linking = round(10 ** rng.uniform(1, 4.5))
+    values = {
+        "traffic": round(10 ** rng.uniform(1, 6)),
+        "keywords": round(10 ** rng.uniform(1, 5)),
+        "linking_sites": linking,
+        "backlinks": linking * rng.randrange(2, 60),
+        "link_rank": rng.randrange(5, 80),
+        "spam_score": rng.choice([0, 1, 3, 8, 15, 32, 60]),
+    }
+    return {
+        "website_id": wid, "checked_at": now, "age_checked_at": now,
+        "registered_on": (now - timedelta(days=rng.randrange(200, 9000))).date(),
+        **(values if known else dict.fromkeys(values)),
+    }  # fmt: skip
+
+
 def seed_demo(database_url: str, count: int = 10_000) -> int:
     url = _empty_database(database_url)
     rng = random.Random(7)  # the same data every time
@@ -180,7 +199,7 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
         m: []
         for m in (
             CrawlRun, Website, LinkPolicy, GuestPostPage, Contact, SampleArticle, RunItem,
-            DeadLetter, CrawlLog,
+            DeadLetter, CrawlLog, SiteNumbers,
         )
     }  # fmt: skip
     runs = [f"demo-run-{n}" for n in range(1, 7)]
@@ -250,6 +269,8 @@ def seed_demo(database_url: str, count: int = 10_000) -> int:
                 article["title"] = site_name
         if has_page:
             topics = rng.sample(_TOPICS, 4)
+            if rng.random() < 0.8:
+                rows[SiteNumbers].append(_site_numbers(rng, wid, now))
             rows[Website][-1]["category"] = categorise(topics=topics)
             rows[GuestPostPage].append(
                 {

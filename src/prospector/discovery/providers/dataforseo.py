@@ -24,7 +24,8 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -69,6 +70,52 @@ BAD_LOGIN = {40100, 40104, 40207}  # wrong login, account not verified, IP not a
 NO_MONEY = {40200, 40201, 40203, 40210}  # balance, paused account, own cost limit
 RATE_LIMITED = {40202, 40209}
 TEMPORARY = {40101, 40103}  # plus every 5xxxx
+
+
+@dataclass(frozen=True)
+class Numbers:
+    """One kind of number about many sites at once (up to 1,000)."""
+
+    path: str
+    fields: dict[str, tuple[str, ...]]  # our name -> where it stands in an item of the answer
+    per_request: float  # USD, from the pricing pages on 2026-12-28
+    per_site: float
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+_LINKS = (0.024, 0.000036)
+NUMBERS: dict[str, Numbers] = {
+    # no location: visits from Google in all countries together
+    "traffic": Numbers(
+        "/dataforseo_labs/google/bulk_traffic_estimation/live",
+        {
+            "traffic": ("metrics", "organic", "etv"),
+            "keywords": ("metrics", "organic", "count"),
+        },
+        0.012,
+        0.00012,
+        {"item_types": ["organic"]},
+    ),
+    "link rank": Numbers(
+        "/backlinks/bulk_ranks/live", {"link_rank": ("rank",)}, *_LINKS,
+        {"rank_scale": "one_hundred"},
+    ),
+    "linking sites": Numbers(
+        "/backlinks/bulk_referring_domains/live",
+        {"linking_sites": ("referring_main_domains",)},
+        *_LINKS,
+    ),
+    "backlinks": Numbers(
+        "/backlinks/bulk_backlinks/live", {"backlinks": ("backlinks",)}, *_LINKS
+    ),
+    "spam score": Numbers(
+        "/backlinks/bulk_spam_score/live", {"spam_score": ("spam_score",)}, *_LINKS
+    ),
+}  # fmt: skip
+
+
+def numbers_price(what: str, sites: int) -> float:
+    return NUMBERS[what].per_request + NUMBERS[what].per_site * sites
 
 
 def estimate_cost(query: str, pages: int) -> float:
@@ -131,7 +178,7 @@ class DataForSeoProvider(SearchProvider):
             "resolve_poisoned_results": True,
             "resolve_goto_urls": True,
         }
-        data = await self._with_retries(self._post, task)
+        data = await self._with_retries(self._post, "/serp/google/organic/live/regular", task)
         return parse_response(data, self.pages_per_request)
 
     def estimate_cost(self, query: str) -> float:
@@ -148,6 +195,24 @@ class DataForSeoProvider(SearchProvider):
         except (KeyError, IndexError, TypeError, ValueError):
             return None
         return max(0, int(balance / FIRST_PAGE_PRICE + 1e-9))
+
+    async def site_numbers(
+        self, what: str, domains: Sequence[str]
+    ) -> tuple[dict[str, dict[str, int | None]], float]:
+        """One entry of ``NUMBERS`` for these sites, and what it cost. A site that the answer
+        leaves out is left out here too."""
+        kind = NUMBERS[what]
+        task = {"targets": list(domains), **kind.options}
+        data = await self._with_retries(self._post, kind.path, task)
+        task = (data.get("tasks") or [{}])[0] or {}
+        result = (task.get("result") or [{}])[0] or {}
+        out = {
+            str(item.get("target")).removeprefix("www."): {
+                name: _whole(item, where) for name, where in kind.fields.items()
+            }
+            for item in result.get("items") or []
+        }
+        return out, float(data.get("cost") or 0)
 
     # ----------------------------------------------------------------- helpers
 
@@ -173,13 +238,22 @@ class DataForSeoProvider(SearchProvider):
             raise NoAnswerError(f"DataForSEO: no answer ({type(exc).__name__})") from None
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def _post(self, task: dict[str, Any]) -> httpx.Response:
-        url = f"{self.base_url}/serp/google/organic/live/regular"
+    async def _post(self, path: str, task: dict[str, Any]) -> httpx.Response:
+        url = f"{self.base_url}{path}"
         return await self._client.post(url, json=[task], auth=self._auth, timeout=self.timeout)
 
     async def _get_account(self) -> httpx.Response:
         url = f"{self.base_url}/appendix/user_data"
         return await self._client.get(url, auth=self._auth, timeout=self.timeout)
+
+
+def _whole(item: Any, where: tuple[str, ...]) -> int | None:
+    """The number at this place of the answer; None if there is none."""
+    for name in where:
+        item = item.get(name) if isinstance(item, dict) else None
+    if isinstance(item, bool) or not isinstance(item, (int, float)) or item < 0:
+        return None
+    return round(item)
 
 
 def _checked(resp: httpx.Response) -> dict[str, Any]:

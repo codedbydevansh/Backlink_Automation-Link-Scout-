@@ -772,6 +772,12 @@ export interface components {
              * @default false
              */
             shortlisted: boolean;
+            /** Min Traffic */
+            min_traffic?: number | null;
+            /** Min Rank */
+            min_rank?: number | null;
+            /** Max Spam */
+            max_spam?: number | null;
         };
         /** Guidelines */
         Guidelines: {
@@ -909,6 +915,7 @@ export interface components {
             sample_url: string | null;
             /** Sample Title */
             sample_title: string | null;
+            numbers: components["schemas"]["NumbersOut"] | null;
         };
         /** NicheLabels */
         NicheLabels: {
@@ -924,6 +931,30 @@ export interface components {
             unknown: number;
             /** Total */
             total: number;
+        };
+        /**
+         * NumbersOut
+         * @description From outside sources; None: that source has no data about the site.
+         */
+        NumbersOut: {
+            /** Traffic */
+            traffic: number | null;
+            /** Keywords */
+            keywords: number | null;
+            /** Backlinks */
+            backlinks: number | null;
+            /** Linking Sites */
+            linking_sites: number | null;
+            /** Link Rank */
+            link_rank: number | null;
+            /** Spam Score */
+            spam_score: number | null;
+            /** Checked At */
+            checked_at: string | null;
+            /** Registered On */
+            registered_on: string | null;
+            /** Age Checked At */
+            age_checked_at: string | null;
         };
         /** Overview */
         Overview: {
@@ -1681,6 +1712,9 @@ export interface operations {
                 run_id?: string | null;
                 excluded?: boolean;
                 shortlisted?: boolean;
+                min_traffic?: number | null;
+                min_rank?: number | null;
+                max_spam?: number | null;
             };
             header?: never;
             path?: never;
@@ -1848,6 +1882,9 @@ export interface operations {
                 run_id?: string | null;
                 excluded?: boolean;
                 shortlisted?: boolean;
+                min_traffic?: number | null;
+                min_rank?: number | null;
+                max_spam?: number | null;
             };
             header?: never;
             path?: never;
