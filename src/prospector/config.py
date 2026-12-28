@@ -47,6 +47,11 @@ def _format_validation_error(source: str, exc: ValidationError) -> str:
 # --------------------------------------------------------------------------- .env
 
 
+# docker-compose.yml gives the dashboard this word where the workers get a login or a key. It
+# says "there is one", and must never be sent to anybody as if it were the login.
+KEPT_ELSEWHERE = "configured"
+
+
 class Settings(BaseSettings):
     """Secrets and connection strings. Read from the environment and ``.env``."""
 

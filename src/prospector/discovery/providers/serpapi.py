@@ -93,6 +93,8 @@ class SerpApiProvider(SearchProvider):
     async def remaining_searches(self) -> int | None:
         """From the free account endpoint. The response holds the API key: only the number
         leaves this method, and the response is never logged or stored."""
+        if not self.has_login:
+            return None
         data = await self._with_retries(ACCOUNT_URL, {"api_key": self._key})
         left = data.get("total_searches_left")
         return int(left) if isinstance(left, (int, float)) else None

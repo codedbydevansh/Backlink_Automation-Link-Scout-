@@ -140,6 +140,8 @@ class DataForSeoProvider(SearchProvider):
     async def remaining_searches(self) -> int | None:
         """The balance as a number of plain searches, rounded down. The account endpoint is
         free. Its response holds account details: only the number leaves this method."""
+        if not self.has_login:
+            return None
         data = await self._with_retries(self._get_account)
         try:
             balance = float(data["tasks"][0]["result"][0]["money"]["balance"])

@@ -54,6 +54,7 @@ class SearchProvider(ABC):
 
     name: str
     pages_per_request: int = 1  # pages that one ``search`` call returns and bills
+    has_login: bool = True  # False in the dashboard's container: only the workers have it
 
     @abstractmethod
     async def search(self, query: str, page: int = 1) -> SearchPage: ...

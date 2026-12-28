@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from prospector import scheduler as sched
 from prospector.cli import app
-from prospector.config import AppConfig, AppContext, ScheduleConfig
+from prospector.config import KEPT_ELSEWHERE, AppConfig, AppContext, ScheduleConfig
 from prospector.storage import migrate
 from prospector.storage.db import make_engine, make_session_factory, session_scope
 from prospector.storage.repositories import Repos, months_ago
@@ -352,6 +352,9 @@ def test_compose_services() -> None:
                if "DASHBOARD_PUBLISHED_LOCALLY" in (s.get("environment") or {})]  # fmt: skip
     assert flagged == ["dashboard"] and len(services["dashboard"]["ports"]) == 1
     assert services["backup"]["entrypoint"] == ["sh", "/scripts/backup-cron.sh"]
+    # the dashboard never gets a search login, only the word that stands for one
+    for name in ("SERPAPI_KEY", "DATAFORSEO_LOGIN", "DATAFORSEO_PASSWORD"):
+        assert services["dashboard"]["environment"][name] == f"${{{name}:+{KEPT_ELSEWHERE}}}"
 
 
 def test_ci_workflow() -> None:

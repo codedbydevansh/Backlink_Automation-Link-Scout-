@@ -13,7 +13,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from prospector.config import AppConfig, AppContext, ConfigError, CrawlConfig, QueueConfig, Settings
+from prospector.config import (
+    KEPT_ELSEWHERE,
+    AppConfig,
+    AppContext,
+    ConfigError,
+    CrawlConfig,
+    QueueConfig,
+    Settings,
+)
 from prospector.dashboard import security
 from prospector.dashboard.app import create_app
 from prospector.dashboard.openapi import schema
@@ -87,8 +95,8 @@ def factory(engine):
 
 @pytest.fixture
 def make_client(factory, conn, config):
-    def build(*, demo=False, web=None, **settings) -> TestClient:
-        ctx = AppContext(settings=make_settings(**settings), config=config)
+    def build(*, demo=False, web=None, cfg=None, **settings) -> TestClient:
+        ctx = AppContext(settings=make_settings(**settings), config=cfg or config)
         app = create_app(
             ctx, factory, conn, demo=demo, web=web or Path("no-frontend"), background=False
         )
@@ -327,6 +335,24 @@ def test_a_run_never_uses_more_searches_than_the_estimate(client, conn, handler,
     assert len(provider.sent) == 2 <= estimate["searches"]
     # both queries had only one page of results: the second pages were not paid for
     assert (run["status"], run["searches_used"]) == ("completed", 2)
+
+
+@pytest.mark.parametrize("name", ["dataforseo", "serpapi"])
+def test_the_dashboard_can_plan_a_run_without_the_search_login(
+    make_client, config, name, respx_mock
+) -> None:
+    """In Docker only the workers hold it: the dashboard knows a word that stands for it, and
+    must not offer that word to the provider as a login."""
+    cfg = config.model_copy(update={"search": config.search.model_copy(update={"provider": name})})
+    word = KEPT_ELSEWHERE
+    client = make_client(cfg=cfg, dataforseo_login=word, dataforseo_password=word, serpapi_key=word)
+    body = {"niches": ["seo"], "pages": 2}
+    estimate = client.post("/api/runs/estimate", json=body).json()
+    assert (estimate["searches"], estimate["account_left"], estimate["blocked"]) == (2, None, None)
+    search = client.get("/api/overview").json()["search"]
+    assert (search["configured"], search["left"]) == (True, None)
+    assert client.post("/api/runs", json=body).status_code == 201
+    assert not respx_mock.calls  # nobody was asked
 
 
 def test_a_run_over_budget_is_refused(client, provider) -> None:

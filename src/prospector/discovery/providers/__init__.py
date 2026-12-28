@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from prospector.config import AppContext, ConfigError
+from prospector.config import KEPT_ELSEWHERE, AppContext, ConfigError
 from prospector.discovery.providers import dataforseo, serpapi
 from prospector.discovery.providers.base import (
     AuthError,
@@ -49,14 +49,13 @@ def make_provider(
     """
     search = ctx.config.search
     if search.provider == "serpapi":
-        return SerpApiProvider(
-            ctx.require_search_key().get_secret_value(),
-            timeout=60,
-            max_retries=max_retries,
-        )
+        key = ctx.require_search_key().get_secret_value()
+        provider: SearchProvider = SerpApiProvider(key, timeout=60, max_retries=max_retries)
+        provider.has_login = key != KEPT_ELSEWHERE
+        return provider
     if search.provider == "dataforseo":
         login, password = ctx.require_dataforseo_login()
-        return DataForSeoProvider(
+        provider = DataForSeoProvider(
             login.get_secret_value(),
             password.get_secret_value(),
             pages=pages or search.max_pages,
@@ -64,4 +63,6 @@ def make_provider(
             language_code=search.language_code,
             max_retries=max_retries,
         )
+        provider.has_login = password.get_secret_value() != KEPT_ELSEWHERE
+        return provider
     raise ConfigError(f"unknown search provider {search.provider!r}")  # pragma: no cover
