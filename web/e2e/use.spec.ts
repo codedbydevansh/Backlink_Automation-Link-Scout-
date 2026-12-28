@@ -196,3 +196,30 @@ test("the theme can be chosen, stays after a reload, and can follow the system a
   expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]); // nothing blocked by the page's policy
   await context.close();
 });
+
+test("an imported file is crawled straight away, unless told not to", async ({ page }) => {
+  // the demo never crawls: only here does the page believe that it is the real thing
+  await page.route("**/api/overview", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), demo: false } });
+  });
+  const sent: string[] = [];
+  const sample = [{ input: "fresh.com", site: "fresh.com", niche: "", result: "new" }];
+  const counts = { total: 1, new: 1, known: 0, blocked: 0, invalid: 0, duplicates: 0, sample };
+  await page.route(/\/api\/settings\/seeds\?/, async (route) => {
+    sent.push(new URL(route.request().url()).search);
+    await route.fulfill({ json: { ...counts, run_id: null, crawling: 0 } });
+  });
+  const file = { name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from("domain\nfresh.com\n") };
+  await page.goto("/settings");
+  const box = page.getByRole("checkbox", { name: "Crawl the new sites straight away" });
+  await page.getByLabel("CSV file with sites").setInputFiles(file);
+  await expect(box).toBeChecked();
+  await page.getByRole("button", { name: "Import 1 new site and crawl" }).click();
+  await expect(page.getByText("1 site imported")).toBeVisible();
+  await page.getByLabel("CSV file with sites").setInputFiles(file);
+  await box.click();
+  await page.getByRole("button", { name: "Import 1 new site", exact: true }).click();
+  await expect.poll(() => sent).toEqual(["?crawl=true", "?crawl=false"]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

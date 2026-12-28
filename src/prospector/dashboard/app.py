@@ -562,14 +562,25 @@ def create_app(
             return check_seeds(s, rows)[0]
 
     @app.post("/api/settings/seeds", operation_id="importSeeds", openapi_extra=csv_body)
-    async def import_seeds(request: Request) -> api.SeedPreview:
+    async def import_seeds(request: Request, crawl: bool = False) -> api.SeedPreview:
+        """``crawl``: visit the new sites at once, and only those. Costs no searches."""
         rows = await seed_rows(request)
+        if crawl:
+            no_demo()
+            conn.ping()  # without the queue nothing is saved, so the file can be sent again
         with session_scope(factory) as s:
             preview, fresh = check_seeds(s, rows)
             for domain, niche in fresh.items():
                 Repos(s).websites.upsert(domain, niche=niche, status="new")
             who = app_settings.display_name(s)
             audit.record(s, who, "sites.import", "sites", "-", new={"sites": len(fresh)})
+            s.flush()
+            stmt = select(Website.id).where(Website.domain.in_(fresh))
+            added = list(s.execute(stmt).scalars()) if crawl else []
+        if added:
+            preview.run_id, preview.crawling = control.crawl_sites(
+                factory, conn, config(), added, actor=actor(), source="import"
+            )
         live.nudge()
         return preview
 

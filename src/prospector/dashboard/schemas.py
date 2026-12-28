@@ -402,6 +402,8 @@ class SeedPreview(BaseModel):
     invalid: int
     duplicates: int
     sample: list[dict[str, str]]
+    run_id: str | None = None  # the run that crawls the new sites
+    crawling: int = 0
 
 
 class ViewIn(_In):

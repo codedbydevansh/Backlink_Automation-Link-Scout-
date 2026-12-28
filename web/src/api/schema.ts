@@ -463,7 +463,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Import Seeds */
+        /**
+         * Import Seeds
+         * @description ``crawl``: visit the new sites at once, and only those. Costs no searches.
+         */
         post: operations["importSeeds"];
         delete?: never;
         options?: never;
@@ -1158,6 +1161,13 @@ export interface components {
             sample: {
                 [key: string]: string;
             }[];
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Crawling
+             * @default 0
+             */
+            crawling: number;
         };
         /**
          * Selection
@@ -3495,7 +3505,9 @@ export interface operations {
     };
     importSeeds: {
         parameters: {
-            query?: never;
+            query?: {
+                crawl?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

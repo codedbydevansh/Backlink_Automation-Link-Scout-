@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select
 
 from prospector.config import (
@@ -28,7 +29,7 @@ from prospector.dashboard.app import create_app
 from prospector.dashboard.openapi import schema
 from prospector.dashboard.security import check_address
 from prospector.outputs.stats import collect_stats
-from prospector.queue import discovery_job, planning
+from prospector.queue import control, discovery_job, planning
 from prospector.queue.jobs import WorkerContext, set_worker_context
 from prospector.storage.db import make_session_factory, session_scope
 from prospector.storage.models import (
@@ -596,6 +597,55 @@ def test_seed_upload(client) -> None:
     assert "fresh.com" not in ids(client)  # a preview changes nothing
     assert upload(client, text).json()["new"] == 1
     assert "fresh.com" in ids(client, status="new", niche="seo")
+
+
+CRAWL = "/api/settings/seeds?crawl=true"
+
+
+def test_an_uploaded_file_is_crawled_at_once(client, conn, handler) -> None:
+    text = "domain,niche\nfresh.com,seo\ngood.com,seo\nother.com,\n"
+    answer = upload(client, text, CRAWL).json()
+    assert (answer["new"], answer["known"], answer["crawling"]) == (2, 1, 2)
+    work(conn)
+    # not the sites that were waiting already, and not the one that is known
+    assert handler.calls == ["fresh.com", "other.com"]
+    run = client.get(f"/api/runs/{answer['run_id']}").json()["run"]
+    assert (run["source"], run["searches_used"], run["status"]) == ("import", 0, "completed")
+    # the same file again: nothing is new, so nothing starts
+    again = upload(client, text, CRAWL).json()
+    assert (again["new"], again["run_id"], again["crawling"]) == (0, None, 0)
+    assert client.get("/api/runs").json()["total"] == 1
+
+
+def test_an_uploaded_file_joins_the_active_run(client, conn, handler) -> None:
+    first = upload(client, "domain\nfresh.com\n", CRAWL).json()
+    second = upload(client, "domain\nother.com\n", CRAWL).json()
+    assert first["run_id"] == second["run_id"]
+    work(conn)
+    assert handler.calls == ["fresh.com", "other.com"]
+
+
+def test_a_long_uploaded_file_is_crawled_completely(client, conn, handler) -> None:
+    names = [f"site-{n:03}.com" for n in range(control.AT_ONCE + 5)]
+    answer = upload(client, "domain\n" + "\n".join(names), CRAWL).json()
+    assert answer["crawling"] == len(names)
+    work(conn)
+    assert sorted(handler.calls) == names
+
+
+def test_an_upload_saves_nothing_when_it_cannot_be_crawled(make_client, conn, monkeypatch) -> None:
+    text = "domain\nfresh.com\n"
+    demo = make_client(demo=True)
+    assert upload(demo, text, CRAWL).status_code == 409
+
+    def away():
+        raise RedisConnectionError("away")
+
+    monkeypatch.setattr(conn, "ping", away)
+    client = make_client()
+    assert upload(client, text, CRAWL).status_code == 503
+    assert "fresh.com" not in ids(client)
+    assert upload(client, text).status_code == 200  # only saving needs no queue
 
 
 @pytest.mark.parametrize(

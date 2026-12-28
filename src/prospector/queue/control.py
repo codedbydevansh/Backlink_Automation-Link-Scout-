@@ -263,7 +263,10 @@ def add_sites(
         held = run.status in HELD
         names = [w.domain for w in fresh]
     if not held:
-        _enqueue(conn, config, run_id, names, priority=priority)
+        if priority == DEFAULT_PRIORITY:
+            _enqueue_some(conn, config, run_id, names)
+        else:
+            _enqueue(conn, config, run_id, names, priority=priority)
     return len(names)
 
 

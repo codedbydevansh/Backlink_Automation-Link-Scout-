@@ -308,7 +308,10 @@ the defaults 6 × 1 × 3 = 18 for DataForSEO and 6 × 3 × 3 = 54 for SerpApi. L
 `export --niche "cyber security"` gives just those.
 
 To add your own candidate sites, put them in `seeds.csv` (column `domain`) or the Google
-Sheet set by `google_sheet_id`; `discover` merges them.
+Sheet set by `google_sheet_id`; `discover` merges them. Or upload a CSV file on the dashboard
+(Settings > Add your own sites): its new sites are crawled at once, without a search. They are
+all listed in Sites; Marketplace shows the ones where a guest post page was found. Only the
+`domain` and `niche` columns are read.
 
 ### Switch search provider
 

@@ -14,10 +14,13 @@ from pathlib import Path
 import pytest
 import yaml
 from sqlalchemy import select
+from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 from prospector.cli import app
+from prospector.config import AppContext, load_config, load_settings
 from prospector.crawler import fetcher
+from prospector.dashboard.app import create_app
 from prospector.discovery.providers import serpapi
 from prospector.queue import connection, jobs
 from prospector.queue.workers import make_worker
@@ -150,3 +153,33 @@ def test_offline_end_to_end(world, tmp_path: Path) -> None:
         assert s.execute(select(CrawlLog).where(CrawlLog.status == "refused")).first() is None
     assert after.pop("run_items") > before.pop("run_items")  # one row per site and run
     assert after == before
+
+
+def test_an_uploaded_file_ends_in_sites_and_marketplace(world, tmp_path: Path) -> None:
+    server, factory, conn = world
+    cli("init-db")
+    ctx = AppContext(load_settings(dashboard_password=None), load_config(tmp_path / "config.yaml"))
+    host = "http://localhost:8700"
+    client = TestClient(
+        create_app(ctx, factory, conn, web=Path("no-frontend"), background=False),
+        base_url=host,
+        headers={"origin": host, "x-waypost": "1", "content-type": "text/csv"},
+    )
+    file = "domain,price\ndofollow-garden.com,45\nrobots-wall.com,20\n"
+    answer = client.post("/api/settings/seeds?crawl=true", content=file)
+    assert answer.json()["crawling"] == 2, answer.text
+
+    def shown(path: str) -> dict[str, dict]:
+        return {r["domain"]: r for r in client.get(path).json()["rows"]}
+
+    assert set(shown("/api/sites")) == {"dofollow-garden.com", "robots-wall.com"}
+    assert shown("/api/market") == {}  # nobody has looked at them yet
+    crawl_all(conn)
+    sites = shown("/api/sites")
+    assert sites["dofollow-garden.com"]["status"] == "crawled"
+    assert sites["robots-wall.com"]["status"] == "skipped"  # its robots.txt says no
+    # only the site that takes guest posts, with what the crawl found and not the file's price
+    market = shown("/api/market")
+    assert set(market) == {"dofollow-garden.com"}
+    assert market["dofollow-garden.com"]["pricing"] == "free"
+    assert set(server.paths("robots-wall.com")) == {"/robots.txt"}

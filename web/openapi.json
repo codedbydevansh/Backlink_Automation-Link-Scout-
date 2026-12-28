@@ -3075,17 +3075,20 @@
   "/api/settings/seeds": {
    "post": {
     "summary": "Import Seeds",
+    "description": "``crawl``: visit the new sites at once, and only those. Costs no searches.",
     "operationId": "importSeeds",
-    "requestBody": {
-     "content": {
-      "text/csv": {
-       "schema": {
-        "type": "string"
-       }
+    "parameters": [
+     {
+      "name": "crawl",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Crawl"
       }
-     },
-     "required": true
-    },
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -3098,54 +3101,54 @@
       }
      },
      "400": {
-      "description": "Bad Request",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Problem"
         }
        }
-      }
+      },
+      "description": "Bad Request"
      },
      "401": {
-      "description": "Unauthorized",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Problem"
         }
        }
-      }
+      },
+      "description": "Unauthorized"
      },
      "403": {
-      "description": "Forbidden",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Problem"
         }
        }
-      }
+      },
+      "description": "Forbidden"
      },
      "404": {
-      "description": "Not Found",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Problem"
         }
        }
-      }
+      },
+      "description": "Not Found"
      },
      "409": {
-      "description": "Conflict",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Problem"
         }
        }
-      }
+      },
+      "description": "Conflict"
      },
      "422": {
       "description": "Unprocessable Content",
@@ -3157,6 +3160,16 @@
        }
       }
      }
+    },
+    "requestBody": {
+     "content": {
+      "text/csv": {
+       "schema": {
+        "type": "string"
+       }
+      }
+     },
+     "required": true
     }
    }
   },
@@ -5469,6 +5482,22 @@
       },
       "type": "array",
       "title": "Sample"
+     },
+     "run_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Run Id"
+     },
+     "crawling": {
+      "type": "integer",
+      "title": "Crawling",
+      "default": 0
      }
     },
     "type": "object",

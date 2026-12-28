@@ -1,12 +1,13 @@
 import { useMutation } from "@tanstack/react-query";
 import { Plus, Upload, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { http, ok, type SeedPreview, type SettingsOut } from "../api/client";
 import { useLogout, useOverview, useRefresh, useSession, useSettings } from "../lib/data";
 import { count, num } from "../lib/format";
 import { setTheme, theme, THEMES, type Theme } from "../lib/theme";
 import { Button, Field, Input } from "../ui/basics";
-import { Switch } from "../ui/overlays";
+import { Checkbox, Switch } from "../ui/overlays";
 import { Header } from "../ui/shell";
 import { Failure, Skeleton } from "../ui/states";
 import { Notice } from "../ui/status";
@@ -93,8 +94,12 @@ function Seeds() {
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [preview, setPreview] = useState<SeedPreview | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const post = (path: "/api/settings/seeds" | "/api/settings/seeds/preview", text: string) =>
-    ok(http.POST(path, { body: text, bodySerializer: (b: unknown) => b as string, headers: { "content-type": "text/csv" } }));
+  const [wanted, setWanted] = useState(true);
+  const navigate = useNavigate();
+  const { data: overview } = useOverview();
+  const demo = overview?.demo ?? false;
+  const crawl = wanted && !demo;
+  const sent = (text: string) => ({ body: text, bodySerializer: (b: unknown) => b as string, headers: { "content-type": "text/csv" } });
   const reset = () => { setFile(null); setPreview(null); setProblem(null); if (input.current) input.current.value = ""; };
   const choose = async (chosen: File | undefined) => {
     if (!chosen) return;
@@ -103,15 +108,20 @@ function Seeds() {
     if (!TYPES.includes(chosen.type) || !/\.(csv|txt)$/i.test(chosen.name)) return setProblem("Please choose a CSV file.");
     const text = await chosen.text();
     try {
-      setPreview(await post("/api/settings/seeds/preview", text));
+      setPreview(await ok(http.POST("/api/settings/seeds/preview", sent(text))));
       setFile({ name: chosen.name, text });
     } catch (error) {
       setProblem((error as Error).message);
     }
   };
   const save = useMutation({
-    mutationFn: () => post("/api/settings/seeds", file?.text ?? ""),
-    onSuccess: (r) => { toast.done(`${count(r.new, "site")} imported`); reset(); },
+    mutationFn: () => ok(http.POST("/api/settings/seeds", { ...sent(file?.text ?? ""), params: { query: { crawl } } })),
+    onSuccess: (r) => {
+      const waiting = r.run_id ? r.new - r.crawling : 0;
+      toast.done(`${count(r.new, "site")} imported${r.run_id ? `, ${num(r.crawling)} being crawled` : ""}${waiting ? `. ${num(waiting)} wait: the active run has a site limit` : ""}`);
+      reset();
+      if (r.run_id) void navigate(`/runs/${r.run_id}`);
+    },
     onError: toast.failed,
     onSettled: () => refresh(),
   });
@@ -133,8 +143,14 @@ function Seeds() {
             </table>
           </div>
           {preview.total > preview.sample.length && <p className="mt-1 text-meta text-text-3">The first {preview.sample.length} of {num(preview.total)} rows.</p>}
+          {!demo && preview.new > 0 && (
+            <div className="mt-3">
+              <Checkbox label="Crawl the new sites straight away" showLabel checked={wanted} onChange={setWanted} />
+              <p className="text-meta text-text-3">{wanted ? "Only the new sites of this file. Uses no searches." : "They wait until you start a run."}</p>
+            </div>
+          )}
           <div className="mt-3 flex gap-2">
-            <Button busy={save.isPending} disabled={!preview.new} onClick={() => save.mutate()}>Import {count(preview.new, "new site")}</Button>
+            <Button busy={save.isPending} disabled={!preview.new} onClick={() => save.mutate()}>Import {count(preview.new, "new site")}{crawl && preview.new > 0 ? " and crawl" : ""}</Button>
             <Button kind="quiet" onClick={reset}>Cancel</Button>
           </div>
         </div>
@@ -220,7 +236,7 @@ function Form({ saved }: { saved: SettingsOut }) {
         <Group title="Niches" hint="The topics to search for.">{list("niches", "Niches", "niche", "For example: home design")}</Group>
         <Group title="Footprints" hint="Phrases that guest post pages use. Each one is searched together with each niche.">{list("footprints", "Footprints", "footprint", "For example: write for us")}</Group>
         <Group title="Blocklist" hint="Domains that are never visited, with all their subdomains.">{list("blocklist", "Blocklist", "blocked domain", "example.com")}</Group>
-        <Group title="Add your own sites" hint="A CSV file with a column named domain or url, and optionally niche."><Seeds /></Group>
+        <Group title="Add your own sites" hint="A CSV file with a column named domain or url, and optionally niche. New sites are crawled as soon as you import them."><Seeds /></Group>
         <Group title="Crawling" hint="robots.txt is always followed. That cannot be switched off.">{numbers("crawl")}</Group>
         <Group title="Schedule" hint="Starts one run a day by itself, within the search budget. The scheduler service must be running.">
           <div className="flex items-center gap-2"><Switch id="schedule" checked={draft["schedule.enabled"] as boolean} onChange={(on) => set("schedule.enabled", on)} /><label htmlFor="schedule" className="text-text">Run every day</label></div>
