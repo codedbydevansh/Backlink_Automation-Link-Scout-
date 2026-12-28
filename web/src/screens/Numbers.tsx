@@ -55,7 +55,7 @@ function Buy({ data, runId }: { data: Numbers; runId?: string }) {
   );
 }
 
-/** For the whole marketplace. */
+/** For the sites in Marketplace. A run's own button is about all its sites. */
 export function NumbersButton() {
   const data = useNumbers();
   return data ? <Buy data={data} /> : null;
@@ -66,9 +66,9 @@ export function NumbersOfRun({ run }: { run: Run }) {
   if (!data) return null;
   const spent = data.spent_usd ? ` ${money(data.spent_usd)} spent.` : "";
   const text = data.waiting_usd != null
-    ? `They are fetched when this run is completed, for the sites that take guest posts. At most ${money(data.waiting_usd)}.`
+    ? `They are fetched when this run is completed. At most ${money(data.waiting_usd)}.`
     : !run.can_stop && data.available && data.sites
-      ? `${count(data.sites, "site")} of this run ${data.sites === 1 ? "takes" : "take"} guest posts and ${data.sites === 1 ? "has" : "have"} no numbers yet.`
+      ? `${count(data.sites, "site")} of this run ${data.sites === 1 ? "has" : "have"} no numbers yet, with or without a guest post page.`
       : null;
   if (!text && !data.message) return null;
   return (

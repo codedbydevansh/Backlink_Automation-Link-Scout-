@@ -488,7 +488,7 @@ export interface paths {
         /**
          * Import Seeds
          * @description ``crawl``: visit the new sites at once, and only those. Costs no searches.
-         *     ``numbers_max_usd``: afterwards buy numbers for those that take guest posts.
+         *     ``numbers_max_usd``: afterwards buy numbers for them.
          */
         post: operations["importSeeds"];
         delete?: never;
@@ -918,6 +918,12 @@ export interface components {
             category: string | null;
             /** Shortlisted */
             shortlisted: boolean;
+            /** Link Rank */
+            link_rank: number | null;
+            /** Traffic */
+            traffic: number | null;
+            /** Spam Score */
+            spam_score: number | null;
             /** Language */
             language: string | null;
             /** Country */
@@ -1295,6 +1301,7 @@ export interface components {
             changes: components["schemas"]["Change"][];
             /** Can Undo */
             can_undo: boolean;
+            numbers: components["schemas"]["NumbersOut"] | null;
         };
         /** SitePage */
         SitePage: {
@@ -1339,6 +1346,12 @@ export interface components {
             category: string | null;
             /** Shortlisted */
             shortlisted: boolean;
+            /** Link Rank */
+            link_rank: number | null;
+            /** Traffic */
+            traffic: number | null;
+            /** Spam Score */
+            spam_score: number | null;
         };
         /** ViewIn */
         ViewIn: {

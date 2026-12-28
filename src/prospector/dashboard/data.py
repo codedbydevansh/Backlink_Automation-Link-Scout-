@@ -438,6 +438,7 @@ def site_detail(session: Session, website_id: int) -> api.SiteDetail | None:
             for c in changes[:20]
         ],
         can_undo=last_label is not None and last_label.action == "label.set",
+        numbers=_numbers(session.get(SiteNumbers, website_id)),
     )
 
 

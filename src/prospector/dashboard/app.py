@@ -636,7 +636,7 @@ def create_app(
         numbers_max_usd: Annotated[float | None, Query(ge=0, le=25)] = None,
     ) -> api.SeedPreview:
         """``crawl``: visit the new sites at once, and only those. Costs no searches.
-        ``numbers_max_usd``: afterwards buy numbers for those that take guest posts."""
+        ``numbers_max_usd``: afterwards buy numbers for them."""
         if numbers_max_usd is not None and not (crawl and numbers_available()):
             raise HTTPException(422, "Numbers need DataForSEO, and a crawl first.")
         rows = await seed_rows(request)

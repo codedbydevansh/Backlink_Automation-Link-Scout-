@@ -154,7 +154,7 @@ def _base(*columns) -> Select:
 
 
 def _number(column):
-    """For sorting. No join: the plain list of sites has no use for these numbers."""
+    """For sorting."""
     stmt = select(column).where(SiteNumbers.website_id == Website.id)
     return stmt.correlate(Website).scalar_subquery()
 
@@ -233,6 +233,11 @@ def list_sites(
                 "shortlisted": w.shortlisted,
             }
         )
+    names = ("link_rank", "traffic", "spam_score")
+    stmt = select(SiteNumbers).where(SiteNumbers.website_id.in_([r["id"] for r in rows]))
+    numbers = {n.website_id: n for n in session.execute(stmt).scalars()}
+    for r in rows:
+        r |= {name: getattr(numbers.get(r["id"]), name, None) for name in names}
     return rows
 
 

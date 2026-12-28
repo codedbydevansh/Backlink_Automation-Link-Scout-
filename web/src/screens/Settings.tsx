@@ -151,7 +151,7 @@ function Seeds() {
               {wanted && preview.numbers_usd != null && (
                 <div className="mt-2">
                   <Checkbox label="Then get traffic, backlinks and spam score" showLabel checked={numbers} onChange={setNumbers} />
-                  <p className="text-meta text-text-3">{numbers ? `Costs at most ${money(preview.numbers_usd)} at DataForSEO. Only sites that take guest posts are paid for.` : "Or later, with the button on the run's page or in Marketplace."}</p>
+                  <p className="text-meta text-text-3">{numbers ? `Costs at most ${money(preview.numbers_usd)} at DataForSEO, for all new sites of this file.` : "Or later, with the button on the run's page."}</p>
                 </div>
               )}
             </div>

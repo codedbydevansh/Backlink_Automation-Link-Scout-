@@ -3258,7 +3258,7 @@
   "/api/settings/seeds": {
    "post": {
     "summary": "Import Seeds",
-    "description": "``crawl``: visit the new sites at once, and only those. Costs no searches.\n``numbers_max_usd``: afterwards buy numbers for those that take guest posts.",
+    "description": "``crawl``: visit the new sites at once, and only those. Costs no searches.\n``numbers_max_usd``: afterwards buy numbers for them.",
     "operationId": "importSeeds",
     "parameters": [
      {
@@ -4727,6 +4727,39 @@
       "type": "boolean",
       "title": "Shortlisted"
      },
+     "link_rank": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Link Rank"
+     },
+     "traffic": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Traffic"
+     },
+     "spam_score": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Spam Score"
+     },
      "language": {
       "anyOf": [
        {
@@ -4842,6 +4875,9 @@
      "excluded",
      "category",
      "shortlisted",
+     "link_rank",
+     "traffic",
+     "spam_score",
      "language",
      "country",
      "first_seen",
@@ -6031,6 +6067,16 @@
      "can_undo": {
       "type": "boolean",
       "title": "Can Undo"
+     },
+     "numbers": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/NumbersOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object",
@@ -6045,7 +6091,8 @@
      "contacts",
      "history",
      "changes",
-     "can_undo"
+     "can_undo",
+     "numbers"
     ],
     "title": "SiteDetail"
    },
@@ -6206,6 +6253,39 @@
      "shortlisted": {
       "type": "boolean",
       "title": "Shortlisted"
+     },
+     "link_rank": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Link Rank"
+     },
+     "traffic": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Traffic"
+     },
+     "spam_score": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Spam Score"
      }
     },
     "type": "object",
@@ -6225,7 +6305,10 @@
      "last_crawled",
      "excluded",
      "category",
-     "shortlisted"
+     "shortlisted",
+     "link_rank",
+     "traffic",
+     "spam_score"
     ],
     "title": "SiteRow"
    },

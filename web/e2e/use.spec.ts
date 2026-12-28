@@ -258,7 +258,7 @@ test("numbers are bought only after a look at the price", async ({ page }) => {
   const { runs } = await (await page.request.get("/api/runs")).json();
   await page.goto(`/runs/${runs[0].run_id}`);
   const section = page.getByRole("region", { name: "Traffic, backlinks and spam score" });
-  await expect(section).toContainText("3 sites of this run take guest posts and have no numbers yet.");
+  await expect(section).toContainText("3 sites of this run have no numbers yet");
   await section.getByRole("button", { name: "Get numbers for 3 sites" }).click();
   await dialog.getByRole("button", { name: /^Pay/ }).click();
   await expect(section).toContainText("Numbers for 3 sites. $0.121 spent.");
@@ -290,4 +290,18 @@ test("an import can ask for numbers after the crawl, never by itself", async ({ 
   await go.click();
   await expect.poll(() => sent).toEqual([null, "0.1"]);
   await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("the numbers of a site stand in Sites too", async ({ page }) => {
+  const { rows } = await (await page.request.get("/api/market?sort=traffic&limit=1")).json();
+  const site = rows[0];
+  await page.setViewportSize({ width: 1440, height: 900 }); // on a narrow page these columns leave first
+  await page.goto(`/sites?q=${site.domain}`);
+  const row = page.getByRole("row", { name: new RegExp(site.domain) });
+  await expect(page.getByRole("columnheader", { name: "Traffic" })).toBeVisible();
+  await expect(row.getByTitle(site.traffic.toLocaleString("en-US"), { exact: true })).toBeVisible();
+  await row.getByText(site.domain).click();
+  const part = page.getByRole("complementary", { name: "Site details" }).getByRole("region", { name: "Traffic, backlinks and spam score" });
+  await expect(part).toContainText(`Link rank${site.link_rank}`);
+  await expect(part).toContainText(`Spam score${site.spam_score}%`);
 });

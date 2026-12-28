@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { http, type Label, ok, type SiteDetail } from "../api/client";
 import { useBulk, useRefresh, useSite } from "../lib/data";
-import { ago, count, fullDate } from "../lib/format";
+import { ago, count, fullDate, short, shortDate } from "../lib/format";
 import { valueName } from "../lib/filters";
 import { Button, CopyButton, ExternalLink, IconButton } from "../ui/basics";
 import { Menu, MenuItem } from "../ui/overlays";
@@ -11,6 +11,7 @@ import { Failure, Skeleton } from "../ui/states";
 import { LABEL_NAMES, LabelBadge, SiteStatus, siteStatusName } from "../ui/status";
 import { toast } from "../ui/toasts";
 import { Articles, GuidelineFacts, linkSummary, PolicySentence } from "./evidence";
+import { age, Amount, Row } from "./facts";
 
 const LABELS = Object.keys(LABEL_NAMES) as Label[];
 
@@ -70,6 +71,25 @@ function LabelPart({ site }: { site: SiteDetail }) {
       {p.why_doubtful && <p className="wrap-any mt-1 text-text-3">Doubtful: {p.why_doubtful}</p>}
       {p.note && <p className="wrap-any mt-1 text-text-3">Note: {p.note}</p>}
     </div>
+  );
+}
+
+function NumbersPart({ numbers: n }: { numbers: SiteDetail["numbers"] }) {
+  const asked = Boolean(n?.checked_at);
+  return (
+    <Part title="Traffic, backlinks and spam score">
+      <dl className="flex flex-col gap-1">
+        <Amount name="Link rank" value={n?.link_rank} asked={asked} />
+        <Amount name="Linking sites" value={n?.linking_sites} asked={asked} />
+        <Amount name="Backlinks" value={n?.backlinks} asked={asked} />
+        <Amount name="Monthly traffic" value={n?.traffic} asked={asked} show={(v) => (v < 100 ? "< 100" : short(v))} />
+        <Amount name="Google keywords" value={n?.keywords} asked={asked} />
+        <Amount name="Spam score" value={n?.spam_score} asked={asked} show={(v) => `${v}%`} />
+        <Row name="Domain age" missing={!n?.registered_on} exact={n?.registered_on ? `Registered ${shortDate(n.registered_on)}` : undefined}>
+          {n?.registered_on ? age(n.registered_on) : n?.age_checked_at ? "No data" : "Not checked"}
+        </Row>
+      </dl>
+    </Part>
   );
 }
 
@@ -150,6 +170,7 @@ export function SitePanel({ id, onClose, focusOnOpen }: { id: number; onClose: (
                 </ul>
               </Part>
             )}
+            <NumbersPart numbers={site.numbers} />
             <Part title="History">
               <ul className="flex flex-col gap-2">
                 {site.changes.map((c, i) => (

@@ -37,6 +37,9 @@ class SiteRow(BaseModel):
     excluded: bool
     category: str | None
     shortlisted: bool
+    link_rank: int | None  # these three: None if never asked, or no data
+    traffic: int | None
+    spam_score: int | None
 
 
 class SitePage(BaseModel):
@@ -177,6 +180,7 @@ class SiteDetail(BaseModel):
     history: list[Crawl]
     changes: list[Change]
     can_undo: bool
+    numbers: NumbersOut | None
 
 
 class ReviewQueue(BaseModel):
@@ -411,7 +415,7 @@ class NumbersStatus(BaseModel):
     """Traffic, backlinks and spam score, for a run or the whole marketplace."""
 
     available: bool
-    sites: int  # take guest posts and have no numbers, or old ones
+    sites: int  # without numbers, or with old ones
     cost_usd: float
     working: bool
     waiting_usd: float | None  # approved, starts when the run is completed

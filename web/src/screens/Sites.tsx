@@ -8,7 +8,7 @@ import { type BulkIn, http, ok, type Selection, type SiteRow } from "../api/clie
 import { cx } from "../lib/cx";
 import { useBulk, useExport, useFacets, useRefresh, useViews } from "../lib/data";
 import { BUILT_IN_VIEWS, chips, facetValues, FILTER_NAMES, filterQuery, HAS, type ListKey, readFilter, valueName } from "../lib/filters";
-import { ago, count, fullDate, num } from "../lib/format";
+import { ago, count, fullDate, num, short } from "../lib/format";
 import { onControl, useKeys } from "../lib/keys";
 import { Button, Chip, Field, fieldClass, Input } from "../ui/basics";
 import { Checkbox, Dialog, Menu, MenuCheck, MenuItem, MenuLine, MenuTitle, SubMenu } from "../ui/overlays";
@@ -39,7 +39,10 @@ const columns: (ColumnDef<SiteRow> & { id: string; header: string; meta: Meta })
       </span>
     ),
   },
-  { id: "last_crawled", header: "Last crawled", meta: { width: 112, grow: 0.4, drop: 7 }, cell: ({ row: { original: s } }) => <span title={s.last_crawled ? fullDate(s.last_crawled) : undefined} className="truncate text-text-3">{ago(s.last_crawled)}</span> },
+  { id: "link_rank", header: "Link rank", meta: { width: 88, grow: 0.3, drop: 8 }, cell: ({ row: { original: s } }) => (s.link_rank === null ? quiet("–") : <span className="text-text-2">{s.link_rank}</span>) },
+  { id: "traffic", header: "Traffic", meta: { width: 84, grow: 0.3, drop: 7 }, cell: ({ row: { original: s } }) => (s.traffic === null ? quiet("–") : <span title={num(s.traffic)} className="text-text-2">{short(s.traffic)}</span>) },
+  { id: "spam_score", header: "Spam", meta: { width: 74, grow: 0.3, drop: 9 }, cell: ({ row: { original: s } }) => (s.spam_score === null ? quiet("–") : <span className="text-text-2">{s.spam_score}%</span>) },
+  { id: "last_crawled", header: "Last crawled", meta: { width: 112, grow: 0.4, drop: 10 }, cell: ({ row: { original: s } }) => <span title={s.last_crawled ? fullDate(s.last_crawled) : undefined} className="truncate text-text-3">{ago(s.last_crawled)}</span> },
   { id: "status", header: "Status", meta: { width: 96, grow: 0.4, drop: 5 }, cell: ({ row: { original: s } }) => <SiteStatus status={s.status} /> },
 ];
 const COLUMNS_KEY = "waypost.columns";

@@ -137,10 +137,10 @@ def test_an_import_can_buy_after_the_crawl(client, factory, conn, handler, paid)
     before = client.get("/api/numbers", params={"run_id": run_id}).json()
     assert before["waiting_usd"] == pytest.approx(limit) and requests(paid) == 0
     work(conn)
-    assert bought(factory) == {"fresh.com"}  # other.com takes no guest posts: not paid for
+    assert bought(factory) == {"fresh.com", "other.com"}  # with or without a guest post page
     after = client.get("/api/numbers", params={"run_id": run_id}).json()
     assert (after["sites"], after["waiting_usd"]) == (0, None)
-    assert after["spent_usd"] == pytest.approx(price(1))
+    assert after["spent_usd"] == pytest.approx(price(2))
 
 
 def test_an_import_buys_nothing_by_itself(client, factory, conn, handler, paid) -> None:  # noqa: F811
@@ -148,7 +148,25 @@ def test_an_import_buys_nothing_by_itself(client, factory, conn, handler, paid) 
     run_id = upload(client, FILE, "/api/settings/seeds?crawl=true").json()["run_id"]
     work(conn)
     shown = client.get("/api/numbers", params={"run_id": run_id}).json()
-    assert (shown["sites"], shown["waiting_usd"], requests(paid)) == (1, None, 0)  # later
+    assert (shown["sites"], shown["waiting_usd"], requests(paid)) == (2, None, 0)  # later
+    # the button in Marketplace is about the sites that are shown there
+    assert client.get("/api/numbers").json()["sites"] == 1
+    client.post("/api/numbers", json={"run_id": run_id, "max_cost_usd": shown["cost_usd"]})
+    work(conn)
+    assert bought(factory) == {"fresh.com", "other.com"}
+    row = next(r for r in client.get("/api/sites").json()["rows"] if r["domain"] == "other.com")
+    assert (row["traffic"], row["link_rank"], row["spam_score"]) == (1235, 41, 0)
+    detail = client.get(f"/api/sites/{row['id']}").json()
+    assert detail["numbers"]["backlinks"] == 5_000_000_000
+
+
+def test_excluded_sites_of_a_run_are_not_paid_for(client, factory, conn, handler, paid) -> None:  # noqa: F811
+    run_id = upload(client, FILE, "/api/settings/seeds?crawl=true").json()["run_id"]
+    work(conn)
+    with session_scope(factory) as s:
+        Repos(s).websites.get("other.com").excluded = True
+    shown = client.get("/api/numbers", params={"run_id": run_id}).json()
+    assert shown["sites"] == 1
     client.post("/api/numbers", json={"run_id": run_id, "max_cost_usd": shown["cost_usd"]})
     work(conn)
     assert bought(factory) == {"fresh.com"}

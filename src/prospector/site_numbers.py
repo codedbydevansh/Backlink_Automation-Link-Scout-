@@ -1,5 +1,5 @@
-"""Numbers about the marketplace's sites that their own pages do not tell: estimated traffic,
-backlinks, spam score (DataForSEO, paid) and the age of the domain (registries, free).
+"""Numbers about sites that their own pages do not tell: estimated traffic, backlinks,
+spam score (DataForSEO, paid) and the age of the domain (registries, free).
 
 Every answer is saved before the next question is asked, with its date, so nothing that was
 paid for is lost or bought again when a later question fails.
@@ -62,26 +62,27 @@ def price(sites: int) -> float:
     return cost({str(i): Owed(i, frozenset(NUMBERS)) for i in range(sites)})
 
 
-def sites_without(session: Session, column, older_than_days: int) -> dict[str, int]:
-    """Domain -> id of the marketplace's sites whose ``column`` date is missing or old."""
+def sites_without(
+    session: Session, column, older_than_days: int, only: Collection[int] | None = None
+) -> dict[str, int]:
+    """Domain -> id of the sites whose ``column`` date is missing or old. ``only``: these
+    sites, whether or not they take guest posts; without it the marketplace's."""
     limit = utcnow() - timedelta(days=older_than_days)
+    wanted = set(site_ids(session, MARKET) if only is None else only)
     stmt = (
         select(Website.domain, Website.id)
         .outerjoin(SiteNumbers, SiteNumbers.website_id == Website.id)
-        .where(Website.id.in_(site_ids(session, MARKET)), or_(column.is_(None), column < limit))
+        .where(Website.excluded.is_(False), or_(column.is_(None), column < limit))
         .order_by(Website.domain)
     )
-    return dict(session.execute(stmt).tuples().all())
+    return {domain: i for domain, i in session.execute(stmt) if i in wanted}
 
 
 def missing(
     session: Session, only: Collection[int] | None = None, older_than_days: int = 90
 ) -> dict[str, Owed]:
-    """The sites (of ``only``) whose paid numbers are missing or old, and which of them are."""
-    sites = sites_without(session, SiteNumbers.checked_at, older_than_days)
-    if only is not None:
-        wanted = set(only)
-        sites = {d: i for d, i in sites.items() if i in wanted}
+    """The sites whose paid numbers are missing or old, and which of them are."""
+    sites = sites_without(session, SiteNumbers.checked_at, older_than_days, only)
     limit = utcnow() - timedelta(days=older_than_days)
     # only a purchase that broke off leaves rows with some kinds newer than the row itself
     stmt = select(SiteNumbers.website_id, SiteNumbers.asked).where(SiteNumbers.asked.is_not(None))
@@ -153,16 +154,13 @@ def update_numbers(
     transport: httpx.AsyncBaseTransport | None = None,
     sleep=asyncio.sleep,
 ) -> Report:
-    """``provider`` None: only the free part. ``only``: no other sites than these. ``report``
-    is filled in on the way, for a caller who wants to know it even after an error."""
+    """``provider`` None: only the free part. ``only``: these sites, not the marketplace's.
+    ``report`` is filled in on the way, for a caller who wants to know it even after an error."""
     report = report or Report()
     with session_scope(factory) as s:
         paid = missing(s, only, older_than_days)
         # a registration date does not change: asked once more only if there was no answer
-        ages = sites_without(s, SiteNumbers.age_checked_at, 3650)
-    if only is not None:
-        wanted = set(only)
-        ages = {d: i for d, i in ages.items() if i in wanted}
+        ages = sites_without(s, SiteNumbers.age_checked_at, 3650, only)
 
     async def go() -> None:
         if provider is not None and paid:
