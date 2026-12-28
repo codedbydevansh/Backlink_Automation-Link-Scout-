@@ -301,7 +301,7 @@ export function Marketplace() {
         </div>
 
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto lg:flex">
-          <section aria-label="Filters" className={cx("shrink-0 px-4 pb-4 md:px-6 lg:block lg:w-60 lg:pr-4", !narrow && "max-lg:hidden")}>
+          <section aria-label="Filters" className={cx("shrink-0 px-4 pb-4 md:px-6 lg:sticky lg:top-0 lg:block lg:h-full lg:w-60 lg:overflow-y-auto lg:overscroll-contain lg:border-r lg:border-line lg:pr-4", !narrow && "max-lg:hidden")}>
             {GROUPS.map(([name, title]) => (
               <Values key={name} name={name} title={title} facets={facets.data} chosen={(filter[name] ?? []) as string[]} onToggle={(v, on) => toggle(name, v, on)} />
             ))}
@@ -316,7 +316,7 @@ export function Marketplace() {
             </Group>
           </section>
 
-          <div className="min-w-0 flex-1 px-4 py-4 md:px-6 lg:border-l lg:border-line" aria-busy={!data && !error}>
+          <div className="min-w-0 flex-1 px-4 py-4 md:px-6" aria-busy={!data && !error}>
             {error && !data ? (
               <Failure what="The marketplace" error={error} onRetry={() => void refetch()} />
             ) : !data ? (

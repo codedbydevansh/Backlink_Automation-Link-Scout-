@@ -128,3 +128,35 @@ test("markup from a crawled page stays text, and long names fit every width", as
   await page.getByRole("button", { name: "Filters", exact: true }).click(); // folded away on a phone
   await expect(page.getByRole("region", { name: "Filters" })).toBeVisible();
 });
+
+test("the filters stay in place while the sites scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1389, height: 665 });
+  await page.goto("/marketplace");
+  const filters = page.getByRole("region", { name: "Filters" });
+  const list = page.getByRole("list", { name: "Marketplace sites" });
+  await list.waitFor();
+  const top = async (of: typeof list) => Math.round((await of.boundingBox())?.y ?? NaN);
+  const [filtersTop, listTop] = [await top(filters), await top(list)];
+  await page.mouse.move(900, 400);
+  await page.mouse.wheel(0, 1500);
+  await expect.poll(() => top(list)).toBeLessThan(listTop - 1000);
+  expect(await top(filters)).toBe(filtersTop);
+  await expect(filters.getByRole("checkbox", { name: "Dofollow", exact: true })).toBeInViewport();
+
+  // the lower filters are reached by scrolling the panel itself; the sites stay where they are
+  const before = await top(list);
+  await page.mouse.move(150, 400);
+  await page.mouse.wheel(0, 3000);
+  const last = filters.getByRole("checkbox").last();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  expect(await top(list)).toBe(before);
+  await last.click();
+  await expect(page).toHaveURL(/has=form/);
+
+  // a small window has no room beside the list: there the filters unfold above it
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.getByRole("button", { name: "Filters" }).click();
+  await page.mouse.move(400, 600);
+  await page.mouse.wheel(0, 5000);
+  await expect.poll(() => top(filters)).toBeLessThan(0);
+});
